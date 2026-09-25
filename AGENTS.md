@@ -20,6 +20,4 @@ JSqlParser types must remain inside the parser package. Do not couple the planne
 
 Before finishing, compile the project and run the relevant tests. Add focused tests when behavior changes.
 
-## Update Project Progress
-
-Update `PROGRESS.md` whenever a change affects the current capabilities, limitations, architecture, dependencies, tests, or next steps of the project. Keep it accurate and concise so it reflects the actual state of the repository after the change.
+Capability changes and progress should be called out in the PR.
