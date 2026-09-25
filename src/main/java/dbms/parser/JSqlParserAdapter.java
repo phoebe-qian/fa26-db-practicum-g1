@@ -5,7 +5,10 @@ import net.sf.jsqlparser.JSQLParserException;
 import net.sf.jsqlparser.expression.DoubleValue;
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.LongValue;
+import net.sf.jsqlparser.expression.NotExpression;
 import net.sf.jsqlparser.expression.StringValue;
+import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
+import net.sf.jsqlparser.expression.operators.conditional.OrExpression;
 import net.sf.jsqlparser.expression.operators.relational.*;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.Column;
@@ -64,6 +67,9 @@ public final class JSqlParserAdapter implements SqlParser {
     }
 
     private ExpressionAst expression(Expression expression) {
+        if (expression instanceof ParenthesedExpressionList<?> list && list.size() == 1) {
+            return expression(list.get(0));
+        }
         if (expression instanceof Column column) return new ColumnAst(column.getColumnName());
         if (expression instanceof LongValue value) return new LiteralAst(value.getValue());
         if (expression instanceof DoubleValue value) return new LiteralAst(value.getValue());
@@ -74,6 +80,10 @@ public final class JSqlParserAdapter implements SqlParser {
         if (expression instanceof GreaterThanEquals binary) return binary(binary, BinaryOperator.GREATER_THAN_OR_EQUAL);
         if (expression instanceof MinorThan binary) return binary(binary, BinaryOperator.LESS_THAN);
         if (expression instanceof MinorThanEquals binary) return binary(binary, BinaryOperator.LESS_THAN_OR_EQUAL);
+        if (expression instanceof AndExpression and) return booleanExpression(and, BooleanOperator.AND);
+        if (expression instanceof OrExpression or) return booleanExpression(or, BooleanOperator.OR);
+        if (expression instanceof NotExpression not) return new NotExpressionAst(expression(not.getExpression()));
+        if (expression instanceof Between between) return between(between);
         throw unsupported("Unsupported expression: " + expression);
     }
 
@@ -81,6 +91,19 @@ public final class JSqlParserAdapter implements SqlParser {
                                  BinaryOperator operator) {
         return new BinaryExpressionAst(expression(expression.getLeftExpression()), operator,
                 expression(expression.getRightExpression()));
+    }
+
+    private ExpressionAst booleanExpression(net.sf.jsqlparser.expression.BinaryExpression expression,
+                                            BooleanOperator operator) {
+        return new BooleanExpressionAst(expression(expression.getLeftExpression()), operator,
+                expression(expression.getRightExpression()));
+    }
+
+    private ExpressionAst between(Between between) {
+        BetweenExpressionAst range = new BetweenExpressionAst(expression(between.getLeftExpression()),
+                expression(between.getBetweenExpressionStart()),
+                expression(between.getBetweenExpressionEnd()));
+        return between.isNot() ? new NotExpressionAst(range) : range;
     }
 
     private IllegalArgumentException unsupported(String message) {

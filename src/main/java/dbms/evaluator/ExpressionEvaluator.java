@@ -25,7 +25,29 @@ public final class ExpressionEvaluator {
                 case LESS_THAN_OR_EQUAL -> comparison <= 0;
             };
         }
+        if (expression instanceof BooleanExpressionAst bool) {
+            boolean left = booleanValue(evaluate(bool.left(), row, input));
+            boolean right = booleanValue(evaluate(bool.right(), row, input));
+            return switch (bool.operator()) {
+                case AND -> left && right;
+                case OR -> left || right;
+            };
+        }
+        if (expression instanceof NotExpressionAst not) {
+            return !booleanValue(evaluate(not.expression(), row, input));
+        }
+        if (expression instanceof BetweenExpressionAst between) {
+            Object value = evaluate(between.value(), row, input);
+            Object low = evaluate(between.low(), row, input);
+            Object high = evaluate(between.high(), row, input);
+            return compare(value, low) >= 0 && compare(value, high) <= 0;
+        }
         throw new UnsupportedOperationException("Unsupported expression: " + expression);
+    }
+
+    private boolean booleanValue(Object value) {
+        if (value instanceof Boolean result) return result;
+        throw new IllegalArgumentException("Boolean operator requires a boolean operand");
     }
 
     private int compare(Object left, Object right) {
