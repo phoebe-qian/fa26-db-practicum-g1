@@ -5,7 +5,6 @@ import dbms.parser.ast.ColumnAst;
 import dbms.parser.ast.ExpressionAst;
 import dbms.planner.plan.*;
 
-import java.util.ArrayList;
 import java.util.List;
 
 public final class SimpleEvaluator implements Evaluator {
