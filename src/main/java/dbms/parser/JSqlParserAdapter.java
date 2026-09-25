@@ -39,8 +39,20 @@ public final class JSqlParserAdapter implements SqlParser {
             if (plain.getJoins() != null || plain.getGroupBy() != null || plain.getHaving() != null) {
                 throw unsupported("Joins, grouping, and HAVING are not supported");
             }
+            if (plain.getDistinct() != null) {
+                throw unsupported("DISTINCT is not supported");
+            }
+            if (plain.getOrderByElements() != null) {
+                throw unsupported("ORDER BY is not supported");
+            }
+            if (plain.getLimit() != null || plain.getOffset() != null || plain.getFetch() != null) {
+                throw unsupported("LIMIT, OFFSET, and FETCH are not supported");
+            }
             List<ExpressionAst> selections = new ArrayList<>();
             for (SelectItem<?> item : plain.getSelectItems()) {
+                if (item.getAlias() != null) {
+                    throw unsupported("Select-item aliases are not supported");
+                }
                 Expression expression = item.getExpression();
                 selections.add(expression instanceof AllColumns ? new ColumnAst("*") : expression(expression));
             }

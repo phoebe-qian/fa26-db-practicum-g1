@@ -11,6 +11,8 @@ import dbms.planner.plan.ProjectPlan;
 import dbms.planner.plan.ScanPlan;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class ParserPlannerTest {
@@ -26,5 +28,20 @@ class ParserPlannerTest {
         FilterPlan filter = assertInstanceOf(FilterPlan.class, project.input());
         ScanPlan scan = assertInstanceOf(ScanPlan.class, filter.input());
         assertEquals("data", scan.tableName());
+    }
+
+    @Test void rejectsDroppedClauses() {
+        JSqlParserAdapter parser = new JSqlParserAdapter();
+        for (String sql : List.of(
+                "SELECT DISTINCT name FROM data",
+                "SELECT name AS n FROM data",
+                "SELECT * FROM data ORDER BY age",
+                "SELECT * FROM data LIMIT 1",
+                "SELECT * FROM data LIMIT 1 OFFSET 2",
+                "SELECT * FROM data OFFSET 2 ROWS",
+                "SELECT * FROM data FETCH FIRST 1 ROW ONLY")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> parser.parse(sql));
+            assertFalse(error.getMessage().startsWith("Invalid SQL"), sql);
+        }
     }
 }
