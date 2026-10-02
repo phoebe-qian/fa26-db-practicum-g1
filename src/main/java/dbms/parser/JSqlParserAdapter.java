@@ -39,8 +39,8 @@ public final class JSqlParserAdapter implements SqlParser {
             if (plain.getJoins() != null || plain.getGroupBy() != null || plain.getHaving() != null) {
                 throw unsupported("Joins, grouping, and HAVING are not supported");
             }
-            if (plain.getDistinct() != null) {
-                throw unsupported("DISTINCT is not supported");
+            if (plain.getDistinct() != null && plain.getDistinct().getOnSelectItems() != null) {
+                throw unsupported("DISTINCT ON is not supported");
             }
             if (plain.getOrderByElements() != null) {
                 throw unsupported("ORDER BY is not supported");
@@ -57,7 +57,7 @@ public final class JSqlParserAdapter implements SqlParser {
                 selections.add(expression instanceof AllColumns ? new ColumnAst("*") : expression(expression));
             }
             return new SelectAst(table.getName(), selections,
-                    Optional.ofNullable(plain.getWhere()).map(this::expression));
+                    Optional.ofNullable(plain.getWhere()).map(this::expression), plain.getDistinct() != null);
         } catch (JSQLParserException e) {
             throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
         }
