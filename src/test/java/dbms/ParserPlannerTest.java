@@ -12,6 +12,7 @@ import dbms.planner.plan.ScanPlan;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -36,12 +37,49 @@ class ParserPlannerTest {
                 "SELECT DISTINCT name FROM data",
                 "SELECT name AS n FROM data",
                 "SELECT * FROM data ORDER BY age",
-                "SELECT * FROM data LIMIT 1",
                 "SELECT * FROM data LIMIT 1 OFFSET 2",
+                "SELECT * FROM data LIMIT 2, 1",
+                "SELECT * FROM data LIMIT ALL",
+                "SELECT * FROM data LIMIT NULL",
+                "SELECT * FROM data LIMIT age",
+                "SELECT * FROM data LIMIT ?",
+                "SELECT * FROM data LIMIT -1",
+                "SELECT * FROM data LIMIT 1.5",
                 "SELECT * FROM data OFFSET 2 ROWS",
                 "SELECT * FROM data FETCH FIRST 1 ROW ONLY")) {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> parser.parse(sql));
             assertFalse(error.getMessage().startsWith("Invalid SQL"), sql);
         }
+    }
+
+    /** LIMIT n is stored on the AST alongside other clauses; absent LIMIT stays empty. */
+    @Test void parsesLimit() {
+        JSqlParserAdapter parser = new JSqlParserAdapter();
+        SelectAst limited = assertInstanceOf(SelectAst.class,
+                parser.parse("SELECT name FROM data WHERE age > 21 LIMIT 2"));
+        assertEquals(Optional.of(2L), limited.limit());
+        assertTrue(limited.where().isPresent());
+        SelectAst zero = assertInstanceOf(SelectAst.class, parser.parse("SELECT * FROM data LIMIT 0"));
+        assertEquals(Optional.of(0L), zero.limit());
+        SelectAst unlimited = assertInstanceOf(SelectAst.class, parser.parse("SELECT * FROM data"));
+        assertEquals(Optional.empty(), unlimited.limit());
+    }
+
+    /** The largest long is accepted; one past it gets a clear error instead of a raw NumberFormatException. */
+    @Test void limitBoundsAtLongMax() {
+        JSqlParserAdapter parser = new JSqlParserAdapter();
+        SelectAst max = assertInstanceOf(SelectAst.class,
+                parser.parse("SELECT * FROM data LIMIT " + Long.MAX_VALUE));
+        assertEquals(Optional.of(Long.MAX_VALUE), max.limit());
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> parser.parse("SELECT * FROM data LIMIT 9223372036854775808"));
+        assertFalse(error instanceof NumberFormatException);
+        assertTrue(error.getMessage().startsWith("LIMIT is too large"));
+    }
+
+    /** Parsed LIMIT must not be silently dropped while the planner cannot execute it. */
+    @Test void plannerRejectsLimitUntilSupported() {
+        var ast = new JSqlParserAdapter().parse("SELECT * FROM data LIMIT 1");
+        assertThrows(IllegalArgumentException.class, () -> new SimplePlanner().plan(ast));
     }
 }
