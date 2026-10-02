@@ -12,6 +12,7 @@ import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
 import net.sf.jsqlparser.statement.Statement;
 import net.sf.jsqlparser.statement.select.AllColumns;
+import net.sf.jsqlparser.statement.select.OrderByElement;
 import net.sf.jsqlparser.statement.select.PlainSelect;
 import net.sf.jsqlparser.statement.select.Select;
 import net.sf.jsqlparser.statement.select.SelectItem;
@@ -42,9 +43,6 @@ public final class JSqlParserAdapter implements SqlParser {
             if (plain.getDistinct() != null) {
                 throw unsupported("DISTINCT is not supported");
             }
-            if (plain.getOrderByElements() != null) {
-                throw unsupported("ORDER BY is not supported");
-            }
             if (plain.getLimit() != null || plain.getOffset() != null || plain.getFetch() != null) {
                 throw unsupported("LIMIT, OFFSET, and FETCH are not supported");
             }
@@ -56,8 +54,17 @@ public final class JSqlParserAdapter implements SqlParser {
                 Expression expression = item.getExpression();
                 selections.add(expression instanceof AllColumns ? new ColumnAst("*") : expression(expression));
             }
+            List<OrderByAst> orderBy = new ArrayList<>();
+            if (plain.getOrderByElements() != null) {
+                for (OrderByElement item : plain.getOrderByElements()) {
+                    orderBy.add(new OrderByAst(
+                            expression(item.getExpression()),
+                            item.isAsc()
+                    ));
+                }
+            }
             return new SelectAst(table.getName(), selections,
-                    Optional.ofNullable(plain.getWhere()).map(this::expression));
+                    Optional.ofNullable(plain.getWhere()).map(this::expression), orderBy);
         } catch (JSQLParserException e) {
             throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
         }

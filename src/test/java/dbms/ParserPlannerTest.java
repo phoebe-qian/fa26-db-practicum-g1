@@ -9,6 +9,7 @@ import dbms.planner.SimplePlanner;
 import dbms.planner.plan.FilterPlan;
 import dbms.planner.plan.ProjectPlan;
 import dbms.planner.plan.ScanPlan;
+import dbms.parser.ast.OrderByAst;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -35,7 +36,6 @@ class ParserPlannerTest {
         for (String sql : List.of(
                 "SELECT DISTINCT name FROM data",
                 "SELECT name AS n FROM data",
-                "SELECT * FROM data ORDER BY age",
                 "SELECT * FROM data LIMIT 1",
                 "SELECT * FROM data LIMIT 1 OFFSET 2",
                 "SELECT * FROM data OFFSET 2 ROWS",
@@ -43,5 +43,41 @@ class ParserPlannerTest {
             IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> parser.parse(sql));
             assertFalse(error.getMessage().startsWith("Invalid SQL"), sql);
         }
+    }
+
+    @Test void parsesOrderByAscending() {
+        SelectAst ast = assertInstanceOf(SelectAst.class,
+                new JSqlParserAdapter().parse("SELECT * FROM data ORDER BY age;"));
+
+        assertEquals(1, ast.orderBy().size());
+
+        OrderByAst orderBy = ast.orderBy().get(0);
+        assertEquals(new ColumnAst("age"), orderBy.expression());
+        assertTrue(orderBy.ascending());
+    }
+
+    @Test void parsesOrderByDescending() {
+        SelectAst ast = assertInstanceOf(SelectAst.class,
+                new JSqlParserAdapter().parse("SELECT * FROM data ORDER BY age DESC;"));
+
+        assertEquals(1, ast.orderBy().size());
+
+        OrderByAst orderBy = ast.orderBy().get(0);
+        assertEquals(new ColumnAst("age"), orderBy.expression());
+        assertFalse(orderBy.ascending());
+    }
+
+    @Test void parsesMultipleOrderByExpressions() {
+        SelectAst ast = assertInstanceOf(SelectAst.class,
+                new JSqlParserAdapter().parse(
+                        "SELECT * FROM data ORDER BY age DESC, name ASC;"));
+
+        assertEquals(2, ast.orderBy().size());
+
+        assertEquals(new ColumnAst("age"), ast.orderBy().get(0).expression());
+        assertFalse(ast.orderBy().get(0).ascending());
+
+        assertEquals(new ColumnAst("name"), ast.orderBy().get(1).expression());
+        assertTrue(ast.orderBy().get(1).ascending());
     }
 }
