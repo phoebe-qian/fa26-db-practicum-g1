@@ -12,6 +12,7 @@ import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
 import net.sf.jsqlparser.statement.Statement;
 import net.sf.jsqlparser.statement.select.AllColumns;
+import net.sf.jsqlparser.statement.select.OrderByElement;
 import net.sf.jsqlparser.statement.select.Limit;
 import net.sf.jsqlparser.statement.select.PlainSelect;
 import net.sf.jsqlparser.statement.select.Select;
@@ -43,11 +44,8 @@ public final class JSqlParserAdapter implements SqlParser {
             if (plain.getDistinct() != null) {
                 throw unsupported("DISTINCT is not supported");
             }
-            if (plain.getOrderByElements() != null) {
-                throw unsupported("ORDER BY is not supported");
-            }
             if (plain.getOffset() != null || plain.getFetch() != null) {
-                throw unsupported("OFFSET and FETCH are not supported");
+                throw unsupported("OFFSET, and FETCH are not supported");
             }
             List<ExpressionAst> selections = new ArrayList<>();
             for (SelectItem<?> item : plain.getSelectItems()) {
@@ -57,8 +55,18 @@ public final class JSqlParserAdapter implements SqlParser {
                 Expression expression = item.getExpression();
                 selections.add(expression instanceof AllColumns ? new ColumnAst("*") : expression(expression));
             }
+            List<OrderByAst> orderBy = new ArrayList<>();
+            if (plain.getOrderByElements() != null) {
+                for (OrderByElement item : plain.getOrderByElements()) {
+                    orderBy.add(new OrderByAst(
+                            expression(item.getExpression()),
+                            item.isAsc()
+                    ));
+                }
+            }
             return new SelectAst(table.getName(), selections,
                     Optional.ofNullable(plain.getWhere()).map(this::expression),
+                    orderBy,
                     Optional.ofNullable(plain.getLimit()).map(this::limit));
         } catch (JSQLParserException e) {
             throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
