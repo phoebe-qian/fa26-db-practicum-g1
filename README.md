@@ -14,7 +14,7 @@ Once your pr is ready, ping the slack so people can review and merge it.
 
 All pr's should be merged and all issues closed before the Friday class meeting at 11:15.
 
-Pr's should start with `Closed #x`. 
+Pr's should start with `Closes #x`. 
 
 Capability changes and progress should be called out in the PR.
 
