@@ -6,6 +6,8 @@ Keep changes narrowly scoped to the requested task. Avoid unrelated refactoring,
 
 Inspect the affected code before editing it. Change the smallest reasonable set of files and lines, and do not overwrite work that is unrelated to the task.
 
+Do not add a constructor, method, or parameter that nothing calls.
+
 ## Follow Existing Patterns
 
 Use the repository's established package structure, naming conventions, Java version, build system, and coding style. Prefer extending existing interfaces and abstractions over introducing parallel ones.
