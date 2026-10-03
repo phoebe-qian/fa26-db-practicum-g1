@@ -86,6 +86,8 @@ class ParserPlannerTest {
 
         assertEquals(new ColumnAst("name"), ast.orderBy().get(1).expression());
         assertTrue(ast.orderBy().get(1).ascending());
+    }
+
     /** LIMIT n is stored on the AST alongside other clauses; absent LIMIT stays empty. */
     @Test void parsesLimit() {
         JSqlParserAdapter parser = new JSqlParserAdapter();
