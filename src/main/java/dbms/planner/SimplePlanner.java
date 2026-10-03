@@ -9,6 +9,8 @@ public final class SimplePlanner implements Planner {
         if (!(ast instanceof SelectAst select)) {
             throw new IllegalArgumentException("Unsupported AST node: " + ast.getClass().getSimpleName());
         }
+        // Temporary: reject LIMIT until planning and evaluation support it, rather than silently ignoring it.
+        if (select.limit().isPresent()) throw new IllegalArgumentException("LIMIT is not supported");
         Plan plan = new ScanPlan(select.tableName());
         if (select.where().isPresent()) plan = new FilterPlan(plan, select.where().get());
         return new ProjectPlan(plan, select.selections());

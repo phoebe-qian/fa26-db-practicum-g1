@@ -18,7 +18,10 @@ public final class CsvLoader {
             List<Row> rows = new ArrayList<>();
             for (CSVRecord record : parser) {
                 List<Object> values = new ArrayList<>();
-                record.forEach(value -> values.add(parseValue(value)));
+                // Loop by column count so a short line like "Ada" still gets a NULL for the missing cell.
+                for (int i = 0; i < columns.size(); i++) {
+                    values.add(record.isSet(i) ? parseValue(record.get(i)) : NullValue.INSTANCE);
+                }
                 rows.add(new Row(values));
             }
             return new Table(columns, rows);
@@ -26,6 +29,7 @@ public final class CsvLoader {
     }
 
     private Object parseValue(String value) {
+        if (value == null || value.isBlank()) return NullValue.INSTANCE;
         try { return Long.valueOf(value); } catch (NumberFormatException ignored) { }
         try { return Double.valueOf(value); } catch (NumberFormatException ignored) { }
         return value;
