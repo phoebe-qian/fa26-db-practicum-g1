@@ -101,4 +101,20 @@ class EvaluatorTest {
         Table result = run(table, "SELECT * FROM data WHERE a = b");
         assertEquals(List.of(new Row(List.of(1L, 1L))), result.rows());
     }
+
+    @Test void booleanWhereTreatsNullAsUnknown() {
+        Row nobody = new Row(List.of("Nobody", NullValue.INSTANCE));
+        // Unknown is not true, so a null age is dropped. NOT unknown stays unknown (it is not true).
+        assertEquals(List.of(new Row(List.of("Ada", 30L))),
+                run(PEOPLE, "SELECT * FROM data WHERE age > 21 AND age < 40").rows());
+        assertEquals(List.of(new Row(List.of("Lin", 20L))),
+                run(PEOPLE, "SELECT * FROM data WHERE age < 21 OR age > 40").rows());
+        assertEquals(List.of(new Row(List.of("Lin", 20L))),
+                run(PEOPLE, "SELECT * FROM data WHERE NOT age > 21").rows());
+        assertEquals(List.of(new Row(List.of("Ada", 30L))),
+                run(PEOPLE, "SELECT * FROM data WHERE age BETWEEN 21 AND 40").rows());
+        // Unknown OR true is true, so the null-age row is kept when the other side matches.
+        assertEquals(List.of(new Row(List.of("Ada", 30L)), nobody),
+                run(PEOPLE, "SELECT * FROM data WHERE age > 21 OR name = 'Nobody'").rows());
+    }
 }
