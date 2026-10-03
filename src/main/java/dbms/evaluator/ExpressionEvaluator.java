@@ -2,6 +2,7 @@ package dbms.evaluator;
 
 import dbms.data.Row;
 import dbms.data.Table;
+import dbms.data.NullValue;
 import dbms.parser.ast.*;
 
 import java.math.BigDecimal;
@@ -15,6 +16,8 @@ public final class ExpressionEvaluator {
         if (expression instanceof BinaryExpressionAst binary) {
             Object left = evaluate(binary.left(), row, input);
             Object right = evaluate(binary.right(), row, input);
+            // SQL three-valued logic: any comparison involving NULL is "unknown" (represented by NullValue).
+            if (NullValue.isNull(left) || NullValue.isNull(right)) return NullValue.INSTANCE;
             int comparison = compare(left, right);
             return switch (binary.operator()) {
                 case EQUAL -> comparison == 0;
