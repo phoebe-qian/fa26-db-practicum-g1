@@ -12,7 +12,7 @@ Close your issue only when your branch's pr is merged.
 
 Once your pr is ready, ping the slack so people can review and merge it.
 
-All pr's should be merged and all issues closed before the Friday class meeting at 11:15.
+All pr's should be merged and all issues closed before the Friday class meeting at 11:15 AM.
 
 Pr's should start with `Closes #x`. 
 
