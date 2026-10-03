@@ -12,6 +12,8 @@ import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
 import net.sf.jsqlparser.statement.Statement;
 import net.sf.jsqlparser.statement.select.AllColumns;
+import net.sf.jsqlparser.statement.select.OrderByElement;
+import net.sf.jsqlparser.statement.select.Limit;
 import net.sf.jsqlparser.statement.select.PlainSelect;
 import net.sf.jsqlparser.statement.select.Select;
 import net.sf.jsqlparser.statement.select.SelectItem;
@@ -42,11 +44,8 @@ public final class JSqlParserAdapter implements SqlParser {
             if (plain.getDistinct() != null && plain.getDistinct().getOnSelectItems() != null) {
                 throw unsupported("DISTINCT ON is not supported");
             }
-            if (plain.getOrderByElements() != null) {
-                throw unsupported("ORDER BY is not supported");
-            }
-            if (plain.getLimit() != null || plain.getOffset() != null || plain.getFetch() != null) {
-                throw unsupported("LIMIT, OFFSET, and FETCH are not supported");
+            if (plain.getOffset() != null || plain.getFetch() != null) {
+                throw unsupported("OFFSET, and FETCH are not supported");
             }
             List<ExpressionAst> selections = new ArrayList<>();
             for (SelectItem<?> item : plain.getSelectItems()) {
@@ -56,8 +55,20 @@ public final class JSqlParserAdapter implements SqlParser {
                 Expression expression = item.getExpression();
                 selections.add(expression instanceof AllColumns ? new ColumnAst("*") : expression(expression));
             }
+            List<OrderByAst> orderBy = new ArrayList<>();
+            if (plain.getOrderByElements() != null) {
+                for (OrderByElement item : plain.getOrderByElements()) {
+                    orderBy.add(new OrderByAst(
+                            expression(item.getExpression()),
+                            item.isAsc()
+                    ));
+                }
+            }
             return new SelectAst(table.getName(), selections,
-                    Optional.ofNullable(plain.getWhere()).map(this::expression), plain.getDistinct() != null);
+                    Optional.ofNullable(plain.getWhere()).map(this::expression),
+                    orderBy,
+                    Optional.ofNullable(plain.getLimit()).map(this::limit),
+                    plain.getDistinct() != null);
         } catch (JSQLParserException e) {
             throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
         }
@@ -75,6 +86,21 @@ public final class JSqlParserAdapter implements SqlParser {
         if (expression instanceof MinorThan binary) return binary(binary, BinaryOperator.LESS_THAN);
         if (expression instanceof MinorThanEquals binary) return binary(binary, BinaryOperator.LESS_THAN_OR_EQUAL);
         throw unsupported("Unsupported expression: " + expression);
+    }
+
+    /** Returns the row count of a plain {@code LIMIT n}; rejects offsets, non-literals, and values beyond a long. */
+    private long limit(Limit limit) {
+        if (limit.getOffset() != null) { // MySQL-style LIMIT offset, count
+            throw unsupported("OFFSET and FETCH are not supported");
+        }
+        if (limit.getByExpressions() != null || !(limit.getRowCount() instanceof LongValue value)) {
+            throw unsupported("LIMIT must be a non-negative integer literal");
+        }
+        try {
+            return value.getValue();
+        } catch (NumberFormatException e) {
+            throw unsupported("LIMIT is too large: " + value.getStringValue());
+        }
     }
 
     private ExpressionAst binary(net.sf.jsqlparser.expression.BinaryExpression expression,

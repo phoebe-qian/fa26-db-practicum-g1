@@ -23,6 +23,8 @@ public final class SimpleEvaluator implements Evaluator {
         Table input = evaluate(plan.input(), database);
         List<Row> rows = input.rows().stream().filter(row -> {
             Object value = expressions.evaluate(plan.predicate(), row, input);
+            // WHERE keeps a row only when the predicate is TRUE; "unknown" (NULL) drops it.
+            if (NullValue.isNull(value)) return false;
             if (!(value instanceof Boolean result)) {
                 throw new IllegalArgumentException("WHERE expression must evaluate to boolean");
             }
