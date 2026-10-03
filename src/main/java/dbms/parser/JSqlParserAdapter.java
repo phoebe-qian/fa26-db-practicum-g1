@@ -58,7 +58,7 @@ public final class JSqlParserAdapter implements SqlParser {
                 throw unsupported("DISTINCT ON is not supported");
             }
             if (plain.getOffset() != null || plain.getFetch() != null) {
-                throw unsupported("OFFSET, and FETCH are not supported");
+                throw unsupported("OFFSET and FETCH are not supported");
             }
             List<ExpressionAst> selections = new ArrayList<>();
             for (SelectItem<?> item : plain.getSelectItems()) {

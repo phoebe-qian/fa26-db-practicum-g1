@@ -164,4 +164,12 @@ class ParserPlannerTest {
         var ast = new JSqlParserAdapter().parse("SELECT * FROM data LIMIT 1");
         assertThrows(IllegalArgumentException.class, () -> new SimplePlanner().plan(ast));
     }
+
+    /** Parsed ORDER BY must not be silently dropped while the planner cannot sort. */
+    @Test void plannerRejectsOrderByUntilSupported() {
+        var ast = new JSqlParserAdapter().parse("SELECT * FROM data ORDER BY age");
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> new SimplePlanner().plan(ast));
+        assertEquals("ORDER BY is not supported", error.getMessage());
+    }
 }
