@@ -22,4 +22,6 @@ JSqlParser types must remain inside the parser package. Do not couple the planne
 
 Before finishing, compile the project and run the relevant tests. Add focused tests when behavior changes.
 
-Capability changes and progress should be called out in the PR.
+Follow **Issues, branches, and PRs** in README.md. Do not restate those rules here. If a request conflicts with them, say so and cite that section before proceeding.
+
+A capability PR updates the **Features** section of README.md in the same PR. List a feature as supported only when the database does it.

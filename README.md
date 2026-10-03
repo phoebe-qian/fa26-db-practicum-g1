@@ -43,7 +43,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - SELECT columns or *
 - SELECT DISTINCT columns or *
 - FROM one table
-- WHERE with a single comparison (= != > >= < <=)
+- WHERE with a single comparison (= != > >= < <=); NULL makes the comparison unknown and the row is dropped
 - Boolean WHERE (AND/OR/NOT, BETWEEN)
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong
@@ -52,11 +52,10 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 - ORDER BY
 - LIMIT/OFFSET
-- CSV end-to-end test
 
 ### Out of scope for now
 
 - Joins, subqueries, GROUP BY/aggregates, windows
-- UNION, arithmetic, LIKE/IN, SQL nulls
+- UNION, arithmetic, LIKE/IN
 - INSERT/UPDATE/DELETE, DDL
 - Persistence, optimizer
