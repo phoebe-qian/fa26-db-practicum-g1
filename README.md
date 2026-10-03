@@ -38,12 +38,12 @@ mvn -q exec:java -Dexec.args="--csv data/sample.csv"
 - SELECT columns or *
 - FROM one table
 - WHERE with a single comparison (= != > >= < <=)
+- Boolean WHERE (AND/OR/NOT, BETWEEN)
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong
 
 ### To-be supported
 
-- Boolean WHERE (AND/OR/NOT, BETWEEN)
 - ORDER BY
 - LIMIT/OFFSET
 - DISTINCT

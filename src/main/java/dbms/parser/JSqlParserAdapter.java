@@ -2,10 +2,14 @@ package dbms.parser;
 
 import dbms.parser.ast.*;
 import net.sf.jsqlparser.JSQLParserException;
+import net.sf.jsqlparser.expression.BinaryExpression;
 import net.sf.jsqlparser.expression.DoubleValue;
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.LongValue;
+import net.sf.jsqlparser.expression.NotExpression;
 import net.sf.jsqlparser.expression.StringValue;
+import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
+import net.sf.jsqlparser.expression.operators.conditional.OrExpression;
 import net.sf.jsqlparser.expression.operators.relational.*;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.Column;
@@ -20,9 +24,18 @@ import net.sf.jsqlparser.statement.select.SelectItem;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 public final class JSqlParserAdapter implements SqlParser {
+    private static final Map<Class<? extends Expression>, BinaryOperator> COMPARISONS = Map.of(
+            EqualsTo.class, BinaryOperator.EQUAL,
+            NotEqualsTo.class, BinaryOperator.NOT_EQUAL,
+            GreaterThan.class, BinaryOperator.GREATER_THAN,
+            GreaterThanEquals.class, BinaryOperator.GREATER_THAN_OR_EQUAL,
+            MinorThan.class, BinaryOperator.LESS_THAN,
+            MinorThanEquals.class, BinaryOperator.LESS_THAN_OR_EQUAL);
+
     @Override public AstNode parse(String sql) {
         try {
             Statement statement = CCJSqlParserUtil.parse(sql);
@@ -74,16 +87,19 @@ public final class JSqlParserAdapter implements SqlParser {
     }
 
     private ExpressionAst expression(Expression expression) {
+        if (expression instanceof ParenthesedExpressionList<?> list && list.size() == 1) {
+            return expression(list.get(0));
+        }
         if (expression instanceof Column column) return new ColumnAst(column.getColumnName());
         if (expression instanceof LongValue value) return new LiteralAst(value.getValue());
         if (expression instanceof DoubleValue value) return new LiteralAst(value.getValue());
         if (expression instanceof StringValue value) return new LiteralAst(value.getValue());
-        if (expression instanceof EqualsTo binary) return binary(binary, BinaryOperator.EQUAL);
-        if (expression instanceof NotEqualsTo binary) return binary(binary, BinaryOperator.NOT_EQUAL);
-        if (expression instanceof GreaterThan binary) return binary(binary, BinaryOperator.GREATER_THAN);
-        if (expression instanceof GreaterThanEquals binary) return binary(binary, BinaryOperator.GREATER_THAN_OR_EQUAL);
-        if (expression instanceof MinorThan binary) return binary(binary, BinaryOperator.LESS_THAN);
-        if (expression instanceof MinorThanEquals binary) return binary(binary, BinaryOperator.LESS_THAN_OR_EQUAL);
+        if (expression instanceof NotExpression not) return new NotExpressionAst(expression(not.getExpression()));
+        if (expression instanceof Between between) return between(between);
+        BinaryOperator comparison = COMPARISONS.get(expression.getClass());
+        if (comparison != null) return binary((BinaryExpression) expression, comparison);
+        if (expression instanceof AndExpression and) return booleanExpression(and, BooleanOperator.AND);
+        if (expression instanceof OrExpression or) return booleanExpression(or, BooleanOperator.OR);
         throw unsupported("Unsupported expression: " + expression);
     }
 
@@ -102,10 +118,21 @@ public final class JSqlParserAdapter implements SqlParser {
         }
     }
 
-    private ExpressionAst binary(net.sf.jsqlparser.expression.BinaryExpression expression,
-                                 BinaryOperator operator) {
+    private ExpressionAst binary(BinaryExpression expression, BinaryOperator operator) {
         return new BinaryExpressionAst(expression(expression.getLeftExpression()), operator,
                 expression(expression.getRightExpression()));
+    }
+
+    private ExpressionAst booleanExpression(BinaryExpression expression, BooleanOperator operator) {
+        return new BooleanExpressionAst(expression(expression.getLeftExpression()), operator,
+                expression(expression.getRightExpression()));
+    }
+
+    private ExpressionAst between(Between between) {
+        BetweenExpressionAst range = new BetweenExpressionAst(expression(between.getLeftExpression()),
+                expression(between.getBetweenExpressionStart()),
+                expression(between.getBetweenExpressionEnd()));
+        return between.isNot() ? new NotExpressionAst(range) : range;
     }
 
     private IllegalArgumentException unsupported(String message) {

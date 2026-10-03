@@ -5,6 +5,7 @@ target/
 .idea/
 *.iml
 .vscode/
+.cursor/
 .classpath
 .project
 .settings/
