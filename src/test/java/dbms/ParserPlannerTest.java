@@ -81,7 +81,7 @@ class ParserPlannerTest {
     @Test void rejectsDroppedClauses() {
         JSqlParserAdapter parser = new JSqlParserAdapter();
         for (String sql : List.of(
-                "SELECT DISTINCT name FROM data",
+                "SELECT DISTINCT ON (name) name FROM data",
                 "SELECT name AS n FROM data",
                 "SELECT * FROM data LIMIT 1 OFFSET 2",
                 "SELECT * FROM data LIMIT 2, 1",

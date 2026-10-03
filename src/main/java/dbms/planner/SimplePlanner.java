@@ -13,6 +13,8 @@ public final class SimplePlanner implements Planner {
         if (select.limit().isPresent()) throw new IllegalArgumentException("LIMIT is not supported");
         Plan plan = new ScanPlan(select.tableName());
         if (select.where().isPresent()) plan = new FilterPlan(plan, select.where().get());
-        return new ProjectPlan(plan, select.selections());
+        plan = new ProjectPlan(plan, select.selections());
+        if (select.distinct()) plan = new DistinctPlan(plan);
+        return plan;
     }
 }

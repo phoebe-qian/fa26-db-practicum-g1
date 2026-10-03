@@ -36,6 +36,7 @@ mvn -q exec:java -Dexec.args="--csv data/sample.csv"
 
 - Load one CSV as table data
 - SELECT columns or *
+- SELECT DISTINCT columns or *
 - FROM one table
 - WHERE with a single comparison (= != > >= < <=)
 - Boolean WHERE (AND/OR/NOT, BETWEEN)
@@ -46,7 +47,6 @@ mvn -q exec:java -Dexec.args="--csv data/sample.csv"
 
 - ORDER BY
 - LIMIT/OFFSET
-- DISTINCT
 - CSV end-to-end test
 
 ### Out of scope for now

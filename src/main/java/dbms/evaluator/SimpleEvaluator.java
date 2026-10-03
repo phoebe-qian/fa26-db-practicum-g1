@@ -14,6 +14,7 @@ public final class SimpleEvaluator implements Evaluator {
         if (plan instanceof ScanPlan scan) return database.table(scan.tableName());
         if (plan instanceof FilterPlan filter) return filter(filter, database);
         if (plan instanceof ProjectPlan project) return project(project, database);
+        if (plan instanceof DistinctPlan distinct) return distinct(distinct, database);
         throw new UnsupportedOperationException("Unsupported plan: " + plan);
     }
 
@@ -43,6 +44,12 @@ public final class SimpleEvaluator implements Evaluator {
             return new Row(values);
         }).toList();
         return new Table(schema, rows);
+    }
+
+    private Table distinct(DistinctPlan plan, Database database) {
+        Table input = evaluate(plan.input(), database);
+        List<Row> rows = input.rows().stream().distinct().toList();
+        return new Table(input.schema(), rows);
     }
 
     private Column projectedColumn(ExpressionAst expression) {
