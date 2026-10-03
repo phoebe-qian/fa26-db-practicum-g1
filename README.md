@@ -4,13 +4,9 @@ CS 4321 Group 1 database practicum.
 
 ## Test and run
 
-### Test
-
 ```
 mvn test
 ```
-
-### Run
 
 ```
 mvn -q exec:java -Dexec.args="--csv data/sample.csv"
