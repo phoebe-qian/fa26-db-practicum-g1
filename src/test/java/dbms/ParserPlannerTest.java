@@ -1,5 +1,8 @@
 package dbms;
 
+import dbms.data.Column;
+import dbms.data.Database;
+import dbms.data.Table;
 import dbms.parser.JSqlParserAdapter;
 import dbms.parser.ast.BetweenExpressionAst;
 import dbms.parser.ast.BinaryExpressionAst;
@@ -32,7 +35,9 @@ class ParserPlannerTest {
         BinaryExpressionAst predicate = assertInstanceOf(BinaryExpressionAst.class, ast.where().orElseThrow());
         assertEquals(BinaryOperator.GREATER_THAN, predicate.operator());
 
-        ProjectPlan project = assertInstanceOf(ProjectPlan.class, new SimplePlanner().plan(ast));
+        Database database = new Database();
+        database.addTable("data", new Table(List.of(new Column("name"), new Column("age")), List.of()));
+        ProjectPlan project = assertInstanceOf(ProjectPlan.class, new SimplePlanner().plan(ast, database));
         FilterPlan filter = assertInstanceOf(FilterPlan.class, project.input());
         ScanPlan scan = assertInstanceOf(ScanPlan.class, filter.input());
         assertEquals("data", scan.tableName());
@@ -162,14 +167,14 @@ class ParserPlannerTest {
     /** Parsed LIMIT must not be silently dropped while the planner cannot execute it. */
     @Test void plannerRejectsLimitUntilSupported() {
         var ast = new JSqlParserAdapter().parse("SELECT * FROM data LIMIT 1");
-        assertThrows(IllegalArgumentException.class, () -> new SimplePlanner().plan(ast));
+        assertThrows(IllegalArgumentException.class, () -> new SimplePlanner().plan(ast, new Database()));
     }
 
     /** Parsed ORDER BY must not be silently dropped while the planner cannot sort. */
     @Test void plannerRejectsOrderByUntilSupported() {
         var ast = new JSqlParserAdapter().parse("SELECT * FROM data ORDER BY age");
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> new SimplePlanner().plan(ast));
+                () -> new SimplePlanner().plan(ast, new Database()));
         assertEquals("ORDER BY is not supported", error.getMessage());
     }
 }

@@ -28,7 +28,7 @@ class CsvIntegrationTest {
         database.addTable("data", new CsvLoader().load(csv));
 
         var ast = new JSqlParserAdapter().parse("SELECT * FROM data WHERE score > 90");
-        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
+        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database);
 
         assertEquals(List.of(
                 new Row(List.of("Ada", 30L, "NYC", 95L)),
@@ -46,7 +46,7 @@ class CsvIntegrationTest {
         database.addTable("data", new CsvLoader().load(csv));
 
         var ast = new JSqlParserAdapter().parse("SELECT name, city FROM data WHERE score >= 91");
-        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
+        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database);
 
         assertEquals(List.of(
                 new Row(List.of("Ada", "NYC")),
@@ -64,7 +64,7 @@ class CsvIntegrationTest {
         database.addTable("data", new CsvLoader().load(csv));
 
         var ast = new JSqlParserAdapter().parse("SELECT name, age, city FROM data WHERE city = 'Chicago'");
-        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
+        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database);
 
         assertEquals(List.of(
                 new Row(List.of("Bob", 25L, "Chicago"))), result.rows());

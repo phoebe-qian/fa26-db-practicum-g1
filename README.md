@@ -45,6 +45,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - FROM one table
 - WHERE with a single comparison (= != > >= < <=); NULL makes the comparison unknown and the row is dropped
 - Boolean WHERE (AND/OR/NOT, BETWEEN)
+- Unknown table and column names error before the query runs, on empty and non-empty tables
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong
 
