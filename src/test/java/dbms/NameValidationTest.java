@@ -24,19 +24,19 @@ class NameValidationTest {
     @Test void rejectsUnknownTableBeforeEvaluation() {
         Database full = database(List.of(new Row(List.of("Ada", 30L))));
         for (Database database : List.of(full, database(List.of()))) {
-            assertEquals("Unknown table: nope", error(database, "SELECT * FROM nope"));
-            assertEquals("Unknown table: nope", error(database, "SELECT * FROM nope WHERE age > 1"));
-            assertEquals("Unknown table: nope", error(database, "SELECT * FROM nope WHERE age = 1"));
+            assertEquals("Table \"nope\" does not exist", error(database, "SELECT * FROM nope"));
+            assertEquals("Table \"nope\" does not exist", error(database, "SELECT * FROM nope WHERE age > 1"));
+            assertEquals("Table \"nope\" does not exist", error(database, "SELECT * FROM nope WHERE age = 1"));
         }
     }
 
     @Test void rejectsUnknownColumnOnEmptyAndNonEmptyTables() {
         Database full = database(List.of(new Row(List.of("Ada", 30L))));
         for (Database database : List.of(full, database(List.of()))) {
-            assertEquals("Unknown column: nope in table data", error(database, "SELECT nope FROM data"));
-            assertEquals("Unknown column: nope in table data", error(database, "SELECT name, nope FROM data"));
-            assertEquals("Unknown column: nope in table data", error(database, "SELECT * FROM data WHERE nope = 1"));
-            assertEquals("Unknown column: nope in table data", error(database, "SELECT * FROM data WHERE nope > 1"));
+            assertEquals("Column \"nope\" is not in table \"data\"", error(database, "SELECT nope FROM data"));
+            assertEquals("Column \"nope\" is not in table \"data\"", error(database, "SELECT name, nope FROM data"));
+            assertEquals("Column \"nope\" is not in table \"data\"", error(database, "SELECT * FROM data WHERE nope = 1"));
+            assertEquals("Column \"nope\" is not in table \"data\"", error(database, "SELECT * FROM data WHERE nope > 1"));
         }
     }
 
@@ -45,7 +45,7 @@ class NameValidationTest {
         for (String where : List.of("age > 1 AND nope = 2", "age > 1 OR nope = 2", "NOT nope = 2",
                 "nope BETWEEN 1 AND 2", "age BETWEEN nope AND 2", "age BETWEEN 1 AND nope",
                 "age > 1 AND NOT (age < 9 OR nope = 2)")) {
-            assertEquals("Unknown column: nope in table data", error(database, "SELECT * FROM data WHERE " + where), where);
+            assertEquals("Column \"nope\" is not in table \"data\"", error(database, "SELECT * FROM data WHERE " + where), where);
         }
     }
 

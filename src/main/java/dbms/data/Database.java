@@ -8,7 +8,7 @@ public final class Database {
     public void addTable(String name, Table table) { tables.put(name.toLowerCase(), table); }
     public Table table(String name) {
         Table table = tables.get(name.toLowerCase());
-        if (table == null) throw new IllegalArgumentException("Unknown table: " + name);
+        if (table == null) throw new IllegalArgumentException("Table \"" + name + "\" does not exist");
         return table;
     }
 }

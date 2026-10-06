@@ -40,7 +40,8 @@ public final class SimplePlanner implements Planner {
         if (expression instanceof ColumnAst column) {
             if (column.name().equals("*")) return;
             boolean known = table.schema().stream().anyMatch(c -> c.name().equalsIgnoreCase(column.name()));
-            if (!known) throw new IllegalArgumentException("Unknown column: " + column.name() + " in table " + tableName);
+            if (!known) throw new IllegalArgumentException(
+                    "Column \"" + column.name() + "\" is not in table \"" + tableName + "\"");
         } else if (expression instanceof BinaryExpressionAst binary) {
             validateColumns(binary.left(), table, tableName);
             validateColumns(binary.right(), table, tableName);
