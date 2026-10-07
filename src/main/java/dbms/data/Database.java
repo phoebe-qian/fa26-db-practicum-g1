@@ -11,4 +11,5 @@ public final class Database {
         if (table == null) throw new IllegalArgumentException("Unknown table: " + name);
         return table;
     }
+    public boolean hasTable(String name) { return tables.containsKey(name.toLowerCase()); }
 }

@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CsvIntegrationTest {
     @Test void loadsCsvAndFiltersRows(@TempDir Path tempDir) throws IOException {
@@ -68,5 +69,24 @@ class CsvIntegrationTest {
 
         assertEquals(List.of(
                 new Row(List.of("Bob", 25L, "Chicago"))), result.rows());
+    }
+
+    @Test void createdTableCoexistsWithCsvTable(@TempDir Path tempDir) throws IOException {
+        // Statement -> registered table -> later query, alongside the CSV-loaded 'data' table.
+        Path csv = tempDir.resolve("people.csv");
+        Files.writeString(csv, "name,age\nAda,30\n");
+        Database database = new Database();
+        database.addTable("data", new CsvLoader().load(csv));
+        var evaluator = new SimpleEvaluator();
+        var planner = new SimplePlanner();
+        var parser = new JSqlParserAdapter();
+
+        evaluator.evaluate(planner.plan(parser.parse("CREATE TABLE scores (name TEXT, score DOUBLE)")), database);
+
+        assertEquals(List.of(new Row(List.of("Ada", 30L))),
+                evaluator.evaluate(planner.plan(parser.parse("SELECT * FROM data")), database).rows());
+        Table scores = evaluator.evaluate(planner.plan(parser.parse("SELECT * FROM scores")), database);
+        assertEquals(List.of("name", "score"), scores.schema().stream().map(c -> c.name()).toList());
+        assertTrue(scores.rows().isEmpty());
     }
 }

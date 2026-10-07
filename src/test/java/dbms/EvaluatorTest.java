@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class EvaluatorTest {
     @Test void distinctRemovesDuplicatesAfterProjection() {
         Database database = new Database();
-        database.addTable("data", new Table(List.of(new Column("name"), new Column("age")),
+        database.addTable("data", new Table(List.of(new Column("name", ColumnType.TEXT), new Column("age", ColumnType.INTEGER)),
                 List.of(new Row(List.of("Ada", 30L)), new Row(List.of("Lin", 20L)),
                         new Row(List.of("Ada", 40L)))));
         var ast = new JSqlParserAdapter().parse("SELECT DISTINCT name FROM data");
@@ -24,7 +24,7 @@ class EvaluatorTest {
 
     @Test void filtersRowsForInitialQuery() {
         Database database = new Database();
-        database.addTable("data", new Table(List.of(new Column("name"), new Column("age")),
+        database.addTable("data", new Table(List.of(new Column("name", ColumnType.TEXT), new Column("age", ColumnType.INTEGER)),
                 List.of(new Row(List.of("Ada", 30L)), new Row(List.of("Lin", 20L)))));
         var ast = new JSqlParserAdapter().parse("SELECT * FROM data WHERE age > 21");
         Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
@@ -56,7 +56,7 @@ class EvaluatorTest {
 
     private Database people() {
         Database database = new Database();
-        database.addTable("data", new Table(List.of(new Column("name"), new Column("age")), List.of(
+        database.addTable("data", new Table(List.of(new Column("name", ColumnType.TEXT), new Column("age", ColumnType.INTEGER)), List.of(
                 row("Ada", 30L), row("Lin", 20L), row("Bea", 21L), row("Di", 25L), row("Cy", 40L))));
         return database;
     }
@@ -78,7 +78,7 @@ class EvaluatorTest {
         return new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
     }
 
-    private static final Table PEOPLE = new Table(List.of(new Column("name"), new Column("age")),
+    private static final Table PEOPLE = new Table(List.of(new Column("name", ColumnType.TEXT), new Column("age", ColumnType.INTEGER)),
             List.of(new Row(List.of("Ada", 30L)),
                     new Row(List.of("Lin", 20L)),
                     new Row(List.of("Nobody", NullValue.INSTANCE))));
@@ -95,7 +95,7 @@ class EvaluatorTest {
     }
 
     @Test void nullEqualsNullIsNotTrue() {
-        Table table = new Table(List.of(new Column("a"), new Column("b")),
+        Table table = new Table(List.of(new Column("a", ColumnType.INTEGER), new Column("b", ColumnType.INTEGER)),
                 List.of(new Row(List.of(NullValue.INSTANCE, NullValue.INSTANCE)),
                         new Row(List.of(1L, 1L))));
         Table result = run(table, "SELECT * FROM data WHERE a = b");
