@@ -40,6 +40,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 ### Currently supported
 
 - Load one CSV as table data
+- CREATE TABLE name (col type, ...) registers a new empty table that can be queried; types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, TEXT/VARCHAR (declared types are recorded but not yet enforced)
 - SELECT columns or *
 - SELECT DISTINCT columns or *
 - FROM one table
@@ -57,5 +58,6 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 - Joins, subqueries, GROUP BY/aggregates, windows
 - UNION, arithmetic, LIKE/IN
-- INSERT/UPDATE/DELETE, DDL
+- INSERT/UPDATE/DELETE, DDL other than CREATE TABLE
+- CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
 - Persistence, optimizer
