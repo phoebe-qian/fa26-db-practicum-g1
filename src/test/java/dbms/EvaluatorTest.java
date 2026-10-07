@@ -117,7 +117,7 @@ class EvaluatorTest {
         assertEquals(List.of(new Row(List.of("Ada", 30L)), nobody),
                 run(PEOPLE, "SELECT * FROM data WHERE age > 21 OR name = 'Nobody'").rows());
     }
-    
+
     @Test void isNullKeepsOnlyNullRows() {
         Table result = run(PEOPLE, "SELECT * FROM data WHERE age IS NULL");
         assertEquals(List.of(new Row(List.of("Nobody", NullValue.INSTANCE))), result.rows());
@@ -149,5 +149,21 @@ class EvaluatorTest {
 
     @Test void nullLiteralIsNull() {
         assertEquals(PEOPLE.rows(), run(PEOPLE, "SELECT * FROM data WHERE NULL IS NULL").rows());
+    }
+
+    @Test void isNullWithOrKeepsNullRows() {
+        Table result = run(PEOPLE, "SELECT * FROM data WHERE age IS NULL OR age < 25");
+        assertEquals(List.of(new Row(List.of("Lin", 20L)),
+                            new Row(List.of("Nobody", NullValue.INSTANCE))), result.rows());
+    }
+
+    @Test void isNotNullWithAnd() {
+        Table result = run(PEOPLE, "SELECT * FROM data WHERE age IS NOT NULL AND age > 25");
+        assertEquals(List.of(new Row(List.of("Ada", 30L))), result.rows());
+    }
+
+    @Test void notIsNullEqualsIsNotNull() {
+        assertEquals(run(PEOPLE, "SELECT * FROM data WHERE age IS NOT NULL").rows(),
+                    run(PEOPLE, "SELECT * FROM data WHERE NOT (age IS NULL)").rows());
     }
 }
