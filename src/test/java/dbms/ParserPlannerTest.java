@@ -174,6 +174,8 @@ class ParserPlannerTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> new SimplePlanner().plan(ast));
         assertEquals("ORDER BY is not supported", error.getMessage());
+    }
+
     @Test void parsesIsNullAndIsNotNull() {
         SelectAst isNull = assertInstanceOf(SelectAst.class,
                 new JSqlParserAdapter().parse("SELECT * FROM data WHERE age IS NULL"));
