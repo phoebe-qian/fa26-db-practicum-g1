@@ -11,11 +11,14 @@ import dbms.parser.ast.ExpressionAst;
 import dbms.parser.ast.LiteralAst;
 import dbms.parser.ast.NotExpressionAst;
 import dbms.parser.ast.SelectAst;
+import dbms.parser.ast.IsNullAst;
+import dbms.parser.ast.LiteralAst;
 import dbms.planner.SimplePlanner;
 import dbms.planner.plan.FilterPlan;
 import dbms.planner.plan.ProjectPlan;
 import dbms.planner.plan.ScanPlan;
 import dbms.parser.ast.OrderByAst;
+import dbms.data.NullValue;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -171,5 +174,20 @@ class ParserPlannerTest {
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                 () -> new SimplePlanner().plan(ast));
         assertEquals("ORDER BY is not supported", error.getMessage());
+    @Test void parsesIsNullAndIsNotNull() {
+        SelectAst isNull = assertInstanceOf(SelectAst.class,
+                new JSqlParserAdapter().parse("SELECT * FROM data WHERE age IS NULL"));
+        assertEquals(new IsNullAst(new ColumnAst("age"), false), isNull.where().orElseThrow());
+
+        SelectAst isNotNull = assertInstanceOf(SelectAst.class,
+                new JSqlParserAdapter().parse("SELECT * FROM data WHERE age IS NOT NULL"));
+        assertEquals(new IsNullAst(new ColumnAst("age"), true), isNotNull.where().orElseThrow());
+    }
+
+    @Test void parsesNullLiteral() {
+        SelectAst ast = assertInstanceOf(SelectAst.class,
+                new JSqlParserAdapter().parse("SELECT * FROM data WHERE age = NULL"));
+        assertEquals(new BinaryExpressionAst(new ColumnAst("age"), BinaryOperator.EQUAL,
+                new LiteralAst(NullValue.INSTANCE)), ast.where().orElseThrow());
     }
 }
