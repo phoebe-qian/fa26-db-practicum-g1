@@ -45,11 +45,13 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - FROM one table
 - WHERE with a single comparison (= != > >= < <=); NULL makes the comparison unknown and the row is dropped
 - Boolean WHERE (AND/OR/NOT, BETWEEN); NULL is unknown
+- EXPLAIN SELECT returns the plan without executing the query
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong
 
 ### To-be supported
 
+- EXPLAIN with cost estimates (after Planner cost estimates #27)
 - ORDER BY
 - LIMIT/OFFSET
 

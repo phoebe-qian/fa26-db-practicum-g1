@@ -11,6 +11,10 @@ public final class SimpleEvaluator implements Evaluator {
     private final ExpressionEvaluator expressions = new ExpressionEvaluator();
 
     @Override public Table evaluate(Plan plan, Database database) {
+        if (plan instanceof ExplainPlan explain) {
+            return new Table(List.of(new Column("plan")),
+                    List.of(new Row(List.of(explain.input().toString()))));
+        }
         if (plan instanceof ScanPlan scan) return database.table(scan.tableName());
         if (plan instanceof FilterPlan filter) return filter(filter, database);
         if (plan instanceof ProjectPlan project) return project(project, database);

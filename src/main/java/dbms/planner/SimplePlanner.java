@@ -1,11 +1,13 @@
 package dbms.planner;
 
 import dbms.parser.ast.AstNode;
+import dbms.parser.ast.ExplainAst;
 import dbms.parser.ast.SelectAst;
 import dbms.planner.plan.*;
 
 public final class SimplePlanner implements Planner {
     @Override public Plan plan(AstNode ast) {
+        if (ast instanceof ExplainAst explain) return new ExplainPlan(plan(explain.query()));
         if (!(ast instanceof SelectAst select)) {
             throw new IllegalArgumentException("Unsupported AST node: " + ast.getClass().getSimpleName());
         }

@@ -15,6 +15,7 @@ import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
 import net.sf.jsqlparser.statement.Statement;
+import net.sf.jsqlparser.statement.ExplainStatement;
 import net.sf.jsqlparser.statement.select.AllColumns;
 import net.sf.jsqlparser.statement.select.OrderByElement;
 import net.sf.jsqlparser.statement.select.Limit;
@@ -39,6 +40,14 @@ public final class JSqlParserAdapter implements SqlParser {
     @Override public AstNode parse(String sql) {
         try {
             Statement statement = CCJSqlParserUtil.parse(sql);
+            boolean explain = statement instanceof ExplainStatement;
+            if (statement instanceof ExplainStatement explanation) {
+                if (explanation.getStatement() == null
+                        || (explanation.getOptions() != null && !explanation.getOptions().isEmpty())) {
+                    throw unsupported("Only EXPLAIN SELECT without options is supported");
+                }
+                statement = explanation.getStatement();
+            }
             if (!(statement instanceof Select select)) {
                 throw unsupported("Only simple SELECT statements are supported");
             }
@@ -77,11 +86,12 @@ public final class JSqlParserAdapter implements SqlParser {
                     ));
                 }
             }
-            return new SelectAst(table.getName(), selections,
+            SelectAst query = new SelectAst(table.getName(), selections,
                     Optional.ofNullable(plain.getWhere()).map(this::expression),
                     orderBy,
                     Optional.ofNullable(plain.getLimit()).map(this::limit),
                     plain.getDistinct() != null);
+            return explain ? new ExplainAst(query) : query;
         } catch (JSQLParserException e) {
             throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
         }
