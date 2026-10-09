@@ -13,6 +13,9 @@ public final class ExpressionEvaluator {
             return row.valueAt(input.columnIndex(column.name()));
         }
         if (expression instanceof LiteralAst literal) return literal.value();
+        if (expression instanceof AggregateAst aggregate) {
+            return row.valueAt(input.columnIndex(aggregate.columnName()));
+        }
         if (expression instanceof BinaryExpressionAst binary) {
             Object left = evaluate(binary.left(), row, input);
             Object right = evaluate(binary.right(), row, input);

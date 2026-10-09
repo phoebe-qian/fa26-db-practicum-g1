@@ -11,6 +11,7 @@ import net.sf.jsqlparser.expression.StringValue;
 import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
 import net.sf.jsqlparser.expression.operators.conditional.OrExpression;
 import net.sf.jsqlparser.expression.operators.relational.*;
+import net.sf.jsqlparser.expression.Function;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
@@ -26,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Locale;
 
 public final class JSqlParserAdapter implements SqlParser {
     private static final Map<Class<? extends Expression>, BinaryOperator> COMPARISONS = Map.of(
@@ -51,8 +53,13 @@ public final class JSqlParserAdapter implements SqlParser {
             if (!(plain.getFromItem() instanceof Table table)) {
                 throw unsupported("SELECT must read from one named table");
             }
-            if (plain.getJoins() != null || plain.getGroupBy() != null || plain.getHaving() != null) {
-                throw unsupported("Joins, grouping, and HAVING are not supported");
+            if (plain.getJoins() != null) {
+                throw unsupported("Joins are not supported");
+            }
+            if (plain.getGroupBy() != null && (plain.getGroupBy().isMysqlWithRollup()
+                    || (plain.getGroupBy().getGroupingSets() != null
+                    && !plain.getGroupBy().getGroupingSets().isEmpty()))) {
+                throw unsupported("GROUPING SETS and ROLLUP are not supported");
             }
             if (plain.getDistinct() != null && plain.getDistinct().getOnSelectItems() != null) {
                 throw unsupported("DISTINCT ON is not supported");
@@ -68,6 +75,23 @@ public final class JSqlParserAdapter implements SqlParser {
                 Expression expression = item.getExpression();
                 selections.add(expression instanceof AllColumns ? new ColumnAst("*") : expression(expression));
             }
+            List<ExpressionAst> groupBy = new ArrayList<>();
+            if (plain.getGroupBy() != null && plain.getGroupBy().getGroupByExpressionList() != null) {
+                for (Object item : plain.getGroupBy().getGroupByExpressionList()) {
+                    if (!(item instanceof Expression groupExpression)) {
+                        throw unsupported("Unsupported GROUP BY expression");
+                    }
+                    groupBy.add(expression(groupExpression));
+                }
+            }
+
+            Optional<ExpressionAst> where = Optional.ofNullable(plain.getWhere()).map(this::expression);
+            if (where.isPresent() && containsAggregate(where.get())) {
+                throw unsupported("Aggregate functions are not allowed in WHERE");
+            }
+            if (groupBy.stream().anyMatch(this::containsAggregate)) {
+                throw unsupported("Aggregate functions are not allowed in GROUP BY");
+            }
             List<OrderByAst> orderBy = new ArrayList<>();
             if (plain.getOrderByElements() != null) {
                 for (OrderByElement item : plain.getOrderByElements()) {
@@ -77,11 +101,11 @@ public final class JSqlParserAdapter implements SqlParser {
                     ));
                 }
             }
+            Optional<ExpressionAst> having = Optional.ofNullable(plain.getHaving()).map(this::expression);
             return new SelectAst(table.getName(), selections,
-                    Optional.ofNullable(plain.getWhere()).map(this::expression),
-                    orderBy,
+                    where, orderBy,
                     Optional.ofNullable(plain.getLimit()).map(this::limit),
-                    plain.getDistinct() != null);
+                    plain.getDistinct() != null, groupBy, having);
         } catch (JSQLParserException e) {
             throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
         }
@@ -95,6 +119,7 @@ public final class JSqlParserAdapter implements SqlParser {
         if (expression instanceof LongValue value) return new LiteralAst(value.getValue());
         if (expression instanceof DoubleValue value) return new LiteralAst(value.getValue());
         if (expression instanceof StringValue value) return new LiteralAst(value.getValue());
+        if (expression instanceof Function function) return aggregate(function);
         if (expression instanceof NotExpression not) return new NotExpressionAst(expression(not.getExpression()));
         if (expression instanceof Between between) return between(between);
         BinaryOperator comparison = COMPARISONS.get(expression.getClass());
@@ -117,6 +142,62 @@ public final class JSqlParserAdapter implements SqlParser {
         } catch (NumberFormatException e) {
             throw unsupported("LIMIT is too large: " + value.getStringValue());
         }
+    }
+
+    private ExpressionAst aggregate(Function function) {
+        AggregateFunction aggregateFunction;
+        try {
+            aggregateFunction = AggregateFunction.valueOf(
+                    function.getName().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw unsupported("Unsupported function: " + function.getName());
+        }
+        if (function.isDistinct()) {
+            throw unsupported("DISTINCT aggregate arguments are not supported");
+        }
+        ExpressionAst argument;
+        boolean countStar = function.getParameters() != null
+                && function.getParameters().size() == 1
+                && function.getParameters().get(0) instanceof AllColumns;
+        if (function.isAllColumns() || countStar) {
+            if (aggregateFunction != AggregateFunction.COUNT) {
+                throw unsupported("Only COUNT(*) may use *");
+            }
+            argument = new ColumnAst("*");
+        } else {
+            if (function.getParameters() == null
+                    || function.getParameters().size() != 1) {
+                throw unsupported(aggregateFunction + " requires exactly one argument");
+            }
+            argument = expression(function.getParameters().get(0));
+            if (containsAggregate(argument)) {
+                throw unsupported("Nested aggregate functions are not supported");
+            }
+
+            if (argument instanceof ColumnAst column && column.name().equals("*")) {
+                throw unsupported("Only COUNT(*) may use *");
+            }
+        }
+        return new AggregateAst(aggregateFunction, argument);
+    }
+
+    private boolean containsAggregate(ExpressionAst expression) {
+        if (expression instanceof AggregateAst) return true;
+
+        if (expression instanceof BinaryExpressionAst binary) {
+            return containsAggregate(binary.left()) || containsAggregate(binary.right());
+        }
+        if (expression instanceof BooleanExpressionAst bool) {
+            return containsAggregate(bool.left()) || containsAggregate(bool.right());
+        }
+        if (expression instanceof NotExpressionAst not) {
+            return containsAggregate(not.expression());
+        }
+        if (expression instanceof BetweenExpressionAst between) {
+            return containsAggregate(between.value()) || containsAggregate(between.low())
+                    || containsAggregate(between.high());
+        }
+        return false;
     }
 
     private ExpressionAst binary(BinaryExpression expression, BinaryOperator operator) {

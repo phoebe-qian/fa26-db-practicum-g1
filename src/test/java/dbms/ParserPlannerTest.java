@@ -11,12 +11,15 @@ import dbms.parser.ast.ExpressionAst;
 import dbms.parser.ast.LiteralAst;
 import dbms.parser.ast.NotExpressionAst;
 import dbms.parser.ast.SelectAst;
+import dbms.parser.ast.AggregateAst;
+import dbms.parser.ast.AggregateFunction;
 import dbms.planner.SimplePlanner;
 import dbms.planner.plan.FilterPlan;
 import dbms.planner.plan.ProjectPlan;
 import dbms.planner.plan.ScanPlan;
-import dbms.parser.ast.OrderByAst;
 import dbms.planner.plan.SortPlan;
+import dbms.parser.ast.OrderByAst;
+import dbms.planner.plan.GroupByPlan;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -175,5 +178,23 @@ class ParserPlannerTest {
         SortPlan sort = assertInstanceOf(SortPlan.class, project.input());
 
         assertEquals(ast.orderBy(), sort.orderBy());
+    }
+
+    @Test void parsesGroupByHavingAndPlansGrouping() {
+        SelectAst ast = assertInstanceOf(SelectAst.class, new JSqlParserAdapter().parse(
+                "SELECT city, COUNT(*) FROM data GROUP BY city HAVING COUNT(*) > 1"));
+
+        assertEquals(List.of(new ColumnAst("city")), ast.groupBy());
+        assertEquals(Optional.of(new BinaryExpressionAst(
+                new AggregateAst(AggregateFunction.COUNT, new ColumnAst("*")),
+                BinaryOperator.GREATER_THAN, new LiteralAst(1L))), ast.having());
+
+        ProjectPlan project = assertInstanceOf(ProjectPlan.class, new SimplePlanner().plan(ast));
+        FilterPlan having = assertInstanceOf(FilterPlan.class, project.input());
+        GroupByPlan groupBy = assertInstanceOf(GroupByPlan.class, having.input());
+
+        assertEquals(List.of(new ColumnAst("city")), groupBy.groupBy());
+        assertEquals(List.of(new AggregateAst(AggregateFunction.COUNT, new ColumnAst("*"))),
+                groupBy.aggregates());
     }
 }

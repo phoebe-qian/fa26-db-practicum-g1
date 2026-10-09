@@ -46,6 +46,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - WHERE with a single comparison (= != > >= < <=); NULL makes the comparison unknown and the row is dropped
 - Boolean WHERE (AND/OR/NOT, BETWEEN); NULL is unknown
 - ORDER BY with multiple sort keys and ASC/DESC
+- GROUP BY with COUNT, SUM, AVG, MIN, and MAX; HAVING filters groups
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong
 
@@ -55,7 +56,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 ### Out of scope for now
 
-- Joins, subqueries, GROUP BY/aggregates, windows
+- Joins, subqueries, grouping sets/ROLLUP, windows
 - UNION, arithmetic, LIKE/IN
 - INSERT/UPDATE/DELETE, DDL
 - Persistence, optimizer

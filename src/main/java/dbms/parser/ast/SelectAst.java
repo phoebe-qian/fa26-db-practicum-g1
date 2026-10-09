@@ -5,11 +5,20 @@ import java.util.Optional;
 
 public record SelectAst(String tableName, List<ExpressionAst> selections,
                         Optional<ExpressionAst> where, List<OrderByAst> orderBy,
-                        Optional<Long> limit, boolean distinct) implements AstNode {
+                        Optional<Long> limit, boolean distinct, List<ExpressionAst> groupBy,
+                        Optional<ExpressionAst> having) implements AstNode {
     public SelectAst {
         selections = List.copyOf(selections);
         where = where == null ? Optional.empty() : where;
         orderBy = orderBy == null ? List.of() : List.copyOf(orderBy);
         limit = limit == null ? Optional.empty() : limit;
+        groupBy = groupBy == null ? List.of() : List.copyOf(groupBy);
+        having = having == null ? Optional.empty() : having;
+    }
+
+    public SelectAst(String tableName, List<ExpressionAst> selections,
+                     Optional<ExpressionAst> where, List<OrderByAst> orderBy,
+                     Optional<Long> limit, boolean distinct) {
+        this(tableName, selections, where, orderBy, limit, distinct, List.of(), Optional.empty());
     }
 }
