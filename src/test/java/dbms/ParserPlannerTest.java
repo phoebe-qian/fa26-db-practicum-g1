@@ -12,7 +12,9 @@ import dbms.parser.ast.LiteralAst;
 import dbms.parser.ast.NotExpressionAst;
 import dbms.parser.ast.SelectAst;
 import dbms.planner.SimplePlanner;
+import dbms.planner.plan.DistinctPlan;
 import dbms.planner.plan.FilterPlan;
+import dbms.planner.plan.LimitPlan;
 import dbms.planner.plan.ProjectPlan;
 import dbms.planner.plan.ScanPlan;
 import dbms.parser.ast.OrderByAst;
@@ -159,10 +161,13 @@ class ParserPlannerTest {
         assertTrue(error.getMessage().startsWith("LIMIT is too large"));
     }
 
-    /** Parsed LIMIT must not be silently dropped while the planner cannot execute it. */
-    @Test void plannerRejectsLimitUntilSupported() {
-        var ast = new JSqlParserAdapter().parse("SELECT * FROM data LIMIT 1");
-        assertThrows(IllegalArgumentException.class, () -> new SimplePlanner().plan(ast));
+    /** LIMIT is planned as the outermost step, above DISTINCT, carrying the parsed count. */
+    @Test void plansLimitAboveDistinct() {
+        var ast = new JSqlParserAdapter().parse("SELECT DISTINCT name FROM data LIMIT 2");
+        LimitPlan limit = assertInstanceOf(LimitPlan.class, new SimplePlanner().plan(ast));
+        assertEquals(2L, limit.count());
+        DistinctPlan distinct = assertInstanceOf(DistinctPlan.class, limit.input());
+        assertInstanceOf(ProjectPlan.class, distinct.input());
     }
 
     /** Parsed ORDER BY must not be silently dropped while the planner cannot sort. */

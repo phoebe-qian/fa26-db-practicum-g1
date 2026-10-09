@@ -48,6 +48,31 @@ class EvaluatorTest {
         assertRows(database, "SELECT * FROM data WHERE age BETWEEN 30 AND 21");
     }
 
+    /** LIMIT n keeps the first n rows after WHERE; 0 returns none and a count past the end returns all. */
+    @Test void limitReturnsFirstRows() {
+        Database database = people();
+        assertRows(database, "SELECT * FROM data LIMIT 2", row("Ada", 30L), row("Lin", 20L));
+        assertRows(database, "SELECT * FROM data LIMIT 0");
+        assertRows(database, "SELECT * FROM data LIMIT 10",
+                row("Ada", 30L), row("Lin", 20L), row("Bea", 21L), row("Di", 25L), row("Cy", 40L));
+        assertRows(database, "SELECT * FROM data WHERE age > 21 LIMIT 2", row("Ada", 30L), row("Di", 25L));
+    }
+
+    /** LIMIT counts distinct rows: limiting before DISTINCT would return only Ada here. */
+    @Test void limitAppliesAfterDistinct() {
+        Table table = new Table(List.of(new Column("name")), List.of(
+                new Row(List.of("Ada")), new Row(List.of("Ada")), new Row(List.of("Lin"))));
+        Table result = run(table, "SELECT DISTINCT name FROM data LIMIT 2");
+        assertEquals(List.of(new Row(List.of("Ada")), new Row(List.of("Lin"))), result.rows());
+    }
+
+    /** LIMIT keeps the projected columns, not the table's full schema. */
+    @Test void limitKeepsProjectedSchema() {
+        Table result = run(people().table("data"), "SELECT name FROM data LIMIT 1");
+        assertEquals(List.of(new Column("name")), result.schema());
+        assertEquals(List.of(new Row(List.of("Ada"))), result.rows());
+    }
+
     @Test void rejectsNonBooleanOperands() {
         var ast = new JSqlParserAdapter().parse("SELECT * FROM data WHERE name AND age > 21");
         assertThrows(IllegalArgumentException.class,

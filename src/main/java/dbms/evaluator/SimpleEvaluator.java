@@ -15,6 +15,7 @@ public final class SimpleEvaluator implements Evaluator {
         if (plan instanceof FilterPlan filter) return filter(filter, database);
         if (plan instanceof ProjectPlan project) return project(project, database);
         if (plan instanceof DistinctPlan distinct) return distinct(distinct, database);
+        if (plan instanceof LimitPlan limit) return limit(limit, database);
         throw new UnsupportedOperationException("Unsupported plan: " + plan);
     }
 
@@ -49,6 +50,13 @@ public final class SimpleEvaluator implements Evaluator {
     private Table distinct(DistinctPlan plan, Database database) {
         Table input = evaluate(plan.input(), database);
         List<Row> rows = input.rows().stream().distinct().toList();
+        return new Table(input.schema(), rows);
+    }
+
+    /** Keeps the first {@code count} rows of the input, in input order. */
+    private Table limit(LimitPlan plan, Database database) {
+        Table input = evaluate(plan.input(), database);
+        List<Row> rows = input.rows().stream().limit(plan.count()).toList();
         return new Table(input.schema(), rows);
     }
 
