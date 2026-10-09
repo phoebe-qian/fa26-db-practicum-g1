@@ -1,10 +1,13 @@
 package dbms.evaluator;
 
 import dbms.data.*;
+import dbms.parser.ast.AssignmentAst;
 import dbms.parser.ast.ColumnAst;
 import dbms.parser.ast.ExpressionAst;
 import dbms.planner.plan.*;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public final class SimpleEvaluator implements Evaluator {
@@ -15,7 +18,67 @@ public final class SimpleEvaluator implements Evaluator {
         if (plan instanceof FilterPlan filter) return filter(filter, database);
         if (plan instanceof ProjectPlan project) return project(project, database);
         if (plan instanceof DistinctPlan distinct) return distinct(distinct, database);
+        if (plan instanceof InsertPlan insert) return insert(insert, database);
+        if (plan instanceof UpdatePlan update) return update(update, database);
+        if (plan instanceof DeletePlan delete) return delete(delete, database);
         throw new UnsupportedOperationException("Unsupported plan: " + plan);
+    }
+
+    private Table insert(InsertPlan plan, Database database) {
+        Table input = database.table(plan.tableName());
+        List<String> columns = plan.columns().isEmpty()
+                ? input.schema().stream().map(Column::name).toList() : plan.columns();
+        if (columns.size() != plan.values().size()) {
+            throw new IllegalArgumentException("INSERT column and value counts do not match");
+        }
+        List<Object> values = new ArrayList<>(Collections.nCopies(input.schema().size(), NullValue.INSTANCE));
+        for (int i = 0; i < columns.size(); i++) {
+            int columnIndex = input.columnIndex(columns.get(i));
+            if (!(plan.values().get(i) instanceof dbms.parser.ast.LiteralAst literal)) {
+                throw new IllegalArgumentException("INSERT values must be literals");
+            }
+            values.set(columnIndex, literal.value());
+        }
+        List<Row> rows = new ArrayList<>(input.rows());
+        rows.add(new Row(values));
+        Table updated = new Table(input.schema(), rows);
+        database.replaceTable(plan.tableName(), updated);
+        return updated;
+    }
+
+    private Table update(UpdatePlan plan, Database database) {
+        Table input = database.table(plan.tableName());
+        List<Row> rows = input.rows().stream().map(row -> {
+            if (!matches(plan.where(), row, input)) return row;
+            List<Object> values = new ArrayList<>(row.values());
+            for (AssignmentAst assignment : plan.assignments()) {
+                int columnIndex = input.columnIndex(assignment.columnName());
+                values.set(columnIndex, expressions.evaluate(assignment.value(), row, input));
+            }
+            return new Row(values);
+        }).toList();
+        Table updated = new Table(input.schema(), rows);
+        database.replaceTable(plan.tableName(), updated);
+        return updated;
+    }
+
+    private Table delete(DeletePlan plan, Database database) {
+        Table input = database.table(plan.tableName());
+        List<Row> rows = input.rows().stream()
+                .filter(row -> !matches(plan.where(), row, input)).toList();
+        Table updated = new Table(input.schema(), rows);
+        database.replaceTable(plan.tableName(), updated);
+        return updated;
+    }
+
+    private boolean matches(java.util.Optional<ExpressionAst> where, Row row, Table input) {
+        if (where.isEmpty()) return true;
+        Object value = expressions.evaluate(where.get(), row, input);
+        if (NullValue.isNull(value)) return false;
+        if (!(value instanceof Boolean result)) {
+            throw new IllegalArgumentException("WHERE expression must evaluate to boolean");
+        }
+        return result;
     }
 
     private Table filter(FilterPlan plan, Database database) {

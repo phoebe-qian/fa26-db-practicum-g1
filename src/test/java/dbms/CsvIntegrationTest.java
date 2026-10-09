@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class CsvIntegrationTest {
     @Test void loadsCsvAndFiltersRows(@TempDir Path tempDir) throws IOException {
@@ -69,4 +70,41 @@ class CsvIntegrationTest {
         assertEquals(List.of(
                 new Row(List.of("Bob", 25L, "Chicago"))), result.rows());
     }
+
+        @Test void insertsUpdatesAndDeletesRowsVisibleToSelect(@TempDir Path tempDir) throws IOException {
+        Path csv = tempDir.resolve("people.csv");
+        Files.writeString(csv, "name,age,city\nAda,30,NYC\nLin,20,Boston\nBob,25,Chicago\nGrace,25,Seattle\n");
+
+        Database database = new Database();
+        database.addTable("data", new CsvLoader().load(csv));
+        JSqlParserAdapter parser = new JSqlParserAdapter();
+        SimplePlanner planner = new SimplePlanner();
+        SimpleEvaluator evaluator = new SimpleEvaluator();
+
+        evaluator.evaluate(planner.plan(parser.parse(
+            "INSERT INTO data (name, age, city) VALUES ('Mira', 28, 'Portland')")), database);
+        Table inserted = evaluator.evaluate(planner.plan(parser.parse(
+            "SELECT * FROM data WHERE name = 'Mira'")), database);
+        assertEquals(List.of(new Row(List.of("Mira", 28L, "Portland"))), inserted.rows());
+
+        evaluator.evaluate(planner.plan(parser.parse(
+            "UPDATE data SET age = 26, city = 'Seattle' WHERE age = 25")), database);
+        Table updated = evaluator.evaluate(planner.plan(parser.parse(
+            "SELECT * FROM data WHERE age = 26")), database);
+        assertEquals(List.of(
+            new Row(List.of("Bob", 26L, "Seattle")),
+            new Row(List.of("Grace", 26L, "Seattle"))), updated.rows());
+
+        evaluator.evaluate(planner.plan(parser.parse("DELETE FROM data WHERE age < 25")), database);
+        Table remaining = evaluator.evaluate(planner.plan(parser.parse("SELECT * FROM data")), database);
+        assertEquals(List.of(
+            new Row(List.of("Ada", 30L, "NYC")),
+            new Row(List.of("Bob", 26L, "Seattle")),
+            new Row(List.of("Grace", 26L, "Seattle")),
+            new Row(List.of("Mira", 28L, "Portland"))), remaining.rows());
+
+        assertThrows(IllegalArgumentException.class, () -> parser.parse("CREATE TABLE other (id INT)"));
+        assertThrows(IllegalArgumentException.class,
+            () -> parser.parse("INSERT INTO data SELECT * FROM data"));
+        }
 }
