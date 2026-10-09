@@ -10,7 +10,7 @@ import dbms.planner.plan.*;
 public final class SimplePlanner implements Planner {
     @Override public Plan plan(AstNode ast) {
         if (ast instanceof InsertAst insert) {
-            return new InsertPlan(insert.tableName(), insert.columns(), insert.values());
+            return new InsertPlan(insert.tableName(), insert.columns(), insert.rows());
         }
         if (ast instanceof UpdateAst update) {
             return new UpdatePlan(update.tableName(), update.assignments(), update.where());

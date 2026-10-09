@@ -126,26 +126,29 @@ public final class JSqlParserAdapter implements SqlParser {
                 || insert.getWithItemsList() != null && !insert.getWithItemsList().isEmpty()
                 || insert.getDuplicateUpdateSets() != null && !insert.getDuplicateUpdateSets().isEmpty()
                 || insert.getSetUpdateSets() != null && !insert.getSetUpdateSets().isEmpty()) {
-            throw unsupported("Only INSERT INTO ... VALUES with one row is supported");
+            throw unsupported("Only INSERT INTO ... VALUES is supported");
         }
         List<?> parsedValues = valuesClause.getExpressions();
-        if (parsedValues.size() == 1 && parsedValues.get(0) instanceof ParenthesedExpressionList<?> row) {
-            parsedValues = row;
+        List<List<?>> parsedRows = new ArrayList<>();
+        if (parsedValues.stream().allMatch(ParenthesedExpressionList.class::isInstance)) {
+            for (Object parsedValue : parsedValues) {
+                parsedRows.add((ParenthesedExpressionList<?>) parsedValue);
+            }
+        } else {
+            parsedRows.add(parsedValues);
         }
-        if (parsedValues.stream().anyMatch(ParenthesedExpressionList.class::isInstance)) {
-            throw unsupported("INSERT with multiple rows is not supported");
-        }
-        List<ExpressionAst> values = parsedValues.stream().map(value -> {
+        if (parsedRows.isEmpty()) throw unsupported("INSERT requires at least one VALUES row");
+        List<List<ExpressionAst>> rows = parsedRows.stream().map(parsedRow -> parsedRow.stream().map(value -> {
             if (!(value instanceof Expression sqlExpression)) {
                 throw unsupported("Unsupported INSERT value: " + value);
             }
             ExpressionAst parsed = expression(sqlExpression);
             if (!(parsed instanceof LiteralAst)) throw unsupported("INSERT values must be literals");
             return parsed;
-        }).toList();
+        }).toList()).toList();
         List<String> columns = insert.getColumns() == null ? List.of()
                 : insert.getColumns().stream().map(net.sf.jsqlparser.schema.Column::getColumnName).toList();
-        return new InsertAst(insert.getTable().getName(), columns, values);
+        return new InsertAst(insert.getTable().getName(), columns, rows);
     }
 
     private UpdateAst update(Update update) {

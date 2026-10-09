@@ -71,7 +71,7 @@ class CsvIntegrationTest {
                 new Row(List.of("Bob", 25L, "Chicago"))), result.rows());
     }
 
-        @Test void insertsUpdatesAndDeletesRowsVisibleToSelect(@TempDir Path tempDir) throws IOException {
+    @Test void insertsUpdatesAndDeletesRowsVisibleToSelect(@TempDir Path tempDir) throws IOException {
         Path csv = tempDir.resolve("people.csv");
         Files.writeString(csv, "name,age,city\nAda,30,NYC\nLin,20,Boston\nBob,25,Chicago\nGrace,25,Seattle\n");
 
@@ -82,10 +82,12 @@ class CsvIntegrationTest {
         SimpleEvaluator evaluator = new SimpleEvaluator();
 
         evaluator.evaluate(planner.plan(parser.parse(
-            "INSERT INTO data (name, age, city) VALUES ('Mira', 28, 'Portland')")), database);
+                "INSERT INTO data (name, age, city) VALUES ('Mira', 28, 'Portland'), ('Noah', 31, 'Portland')")), database);
         Table inserted = evaluator.evaluate(planner.plan(parser.parse(
-            "SELECT * FROM data WHERE name = 'Mira'")), database);
-        assertEquals(List.of(new Row(List.of("Mira", 28L, "Portland"))), inserted.rows());
+                "SELECT * FROM data WHERE city = 'Portland'")), database);
+        assertEquals(List.of(
+                new Row(List.of("Mira", 28L, "Portland")),
+                new Row(List.of("Noah", 31L, "Portland"))), inserted.rows());
 
         evaluator.evaluate(planner.plan(parser.parse(
             "UPDATE data SET age = 26, city = 'Seattle' WHERE age = 25")), database);
@@ -101,7 +103,8 @@ class CsvIntegrationTest {
             new Row(List.of("Ada", 30L, "NYC")),
             new Row(List.of("Bob", 26L, "Seattle")),
             new Row(List.of("Grace", 26L, "Seattle")),
-            new Row(List.of("Mira", 28L, "Portland"))), remaining.rows());
+            new Row(List.of("Mira", 28L, "Portland")),
+            new Row(List.of("Noah", 31L, "Portland"))), remaining.rows());
 
         assertThrows(IllegalArgumentException.class, () -> parser.parse("CREATE TABLE other (id INT)"));
         assertThrows(IllegalArgumentException.class,

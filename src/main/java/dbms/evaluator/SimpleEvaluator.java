@@ -28,19 +28,21 @@ public final class SimpleEvaluator implements Evaluator {
         Table input = database.table(plan.tableName());
         List<String> columns = plan.columns().isEmpty()
                 ? input.schema().stream().map(Column::name).toList() : plan.columns();
-        if (columns.size() != plan.values().size()) {
-            throw new IllegalArgumentException("INSERT column and value counts do not match");
-        }
-        List<Object> values = new ArrayList<>(Collections.nCopies(input.schema().size(), NullValue.INSTANCE));
-        for (int i = 0; i < columns.size(); i++) {
-            int columnIndex = input.columnIndex(columns.get(i));
-            if (!(plan.values().get(i) instanceof dbms.parser.ast.LiteralAst literal)) {
-                throw new IllegalArgumentException("INSERT values must be literals");
-            }
-            values.set(columnIndex, literal.value());
-        }
         List<Row> rows = new ArrayList<>(input.rows());
-        rows.add(new Row(values));
+        for (List<ExpressionAst> row : plan.rows()) {
+            if (columns.size() != row.size()) {
+                throw new IllegalArgumentException("INSERT column and value counts do not match");
+            }
+            List<Object> values = new ArrayList<>(Collections.nCopies(input.schema().size(), NullValue.INSTANCE));
+            for (int i = 0; i < columns.size(); i++) {
+                int columnIndex = input.columnIndex(columns.get(i));
+                if (!(row.get(i) instanceof dbms.parser.ast.LiteralAst literal)) {
+                    throw new IllegalArgumentException("INSERT values must be literals");
+                }
+                values.set(columnIndex, literal.value());
+            }
+            rows.add(new Row(values));
+        }
         Table updated = new Table(input.schema(), rows);
         database.replaceTable(plan.tableName(), updated);
         return updated;
