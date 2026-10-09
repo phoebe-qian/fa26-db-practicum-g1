@@ -44,7 +44,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - SELECT DISTINCT columns or *
 - FROM one table
 - WHERE with a single comparison (= != > >= < <=); NULL makes the comparison unknown and the row is dropped
-- Boolean WHERE (AND/OR/NOT, BETWEEN)
+- Boolean WHERE (AND/OR/NOT, BETWEEN); NULL is unknown
 - LIMIT n (first n rows)
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong

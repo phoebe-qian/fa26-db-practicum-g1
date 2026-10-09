@@ -29,28 +29,52 @@ public final class ExpressionEvaluator {
             };
         }
         if (expression instanceof BooleanExpressionAst bool) {
-            boolean left = booleanValue(evaluate(bool.left(), row, input));
-            boolean right = booleanValue(evaluate(bool.right(), row, input));
+            Object left = evaluate(bool.left(), row, input);
+            Object right = evaluate(bool.right(), row, input);
             return switch (bool.operator()) {
-                case AND -> left && right;
-                case OR -> left || right;
+                case AND -> and(left, right);
+                case OR -> or(left, right);
             };
         }
         if (expression instanceof NotExpressionAst not) {
-            return !booleanValue(evaluate(not.expression(), row, input));
+            Boolean value = truth(evaluate(not.expression(), row, input));
+            return value == null ? NullValue.INSTANCE : !value;
         }
         if (expression instanceof BetweenExpressionAst between) {
             Object value = evaluate(between.value(), row, input);
             Object low = evaluate(between.low(), row, input);
             Object high = evaluate(between.high(), row, input);
-            return compare(value, low) >= 0 && compare(value, high) <= 0;
+            // value >= low AND value <= high; a NULL bound is unknown, and false still wins.
+            Object lower = NullValue.isNull(value) || NullValue.isNull(low)
+                    ? NullValue.INSTANCE : compare(value, low) >= 0;
+            Object upper = NullValue.isNull(value) || NullValue.isNull(high)
+                    ? NullValue.INSTANCE : compare(value, high) <= 0;
+            return and(lower, upper);
         }
         throw new UnsupportedOperationException("Unsupported expression: " + expression);
     }
 
-    private boolean booleanValue(Object value) {
+    /** TRUE, FALSE, or null when the operand is SQL unknown. */
+    private Boolean truth(Object value) {
+        if (NullValue.isNull(value)) return null;
         if (value instanceof Boolean result) return result;
         throw new IllegalArgumentException("Boolean operator requires a boolean operand");
+    }
+
+    private Object and(Object left, Object right) {
+        Boolean l = truth(left);
+        Boolean r = truth(right);
+        if (Boolean.FALSE.equals(l) || Boolean.FALSE.equals(r)) return false;
+        if (l == null || r == null) return NullValue.INSTANCE;
+        return true;
+    }
+
+    private Object or(Object left, Object right) {
+        Boolean l = truth(left);
+        Boolean r = truth(right);
+        if (Boolean.TRUE.equals(l) || Boolean.TRUE.equals(r)) return true;
+        if (l == null || r == null) return NullValue.INSTANCE;
+        return false;
     }
 
     private int compare(Object left, Object right) {
