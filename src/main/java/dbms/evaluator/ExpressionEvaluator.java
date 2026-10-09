@@ -77,12 +77,11 @@ public final class ExpressionEvaluator {
         return false;
     }
 
-    int compare(Object left, Object right) {
+    private int compare(Object left, Object right) {
         if (left instanceof Number l && right instanceof Number r) {
             return new BigDecimal(l.toString()).compareTo(new BigDecimal(r.toString()));
         }
         if (left instanceof String l && right instanceof String r) return l.compareTo(r);
-        if (left instanceof Boolean l && right instanceof Boolean r) return l.compareTo(r);
         throw new IllegalArgumentException("Cannot compare values: " + left + " and " + right);
     }
 }
