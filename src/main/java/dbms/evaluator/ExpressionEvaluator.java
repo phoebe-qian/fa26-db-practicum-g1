@@ -13,6 +13,11 @@ public final class ExpressionEvaluator {
             return row.valueAt(input.columnIndex(column.name()));
         }
         if (expression instanceof LiteralAst literal) return literal.value();
+        if (expression instanceof IsNullAst isNull) {
+            //Unlike comparisons, IS [NOT] NULL never yeiles "unknown" (NullValue) but always true or false.
+            boolean isNullValue = NullValue.isNull(evaluate(isNull.operand(), row, input));
+            return isNull.negated() ? !isNullValue : isNullValue;
+        }
         if (expression instanceof BinaryExpressionAst binary) {
             Object left = evaluate(binary.left(), row, input);
             Object right = evaluate(binary.right(), row, input);
@@ -77,11 +82,12 @@ public final class ExpressionEvaluator {
         return false;
     }
 
-    private int compare(Object left, Object right) {
+    int compare(Object left, Object right) {
         if (left instanceof Number l && right instanceof Number r) {
             return new BigDecimal(l.toString()).compareTo(new BigDecimal(r.toString()));
         }
         if (left instanceof String l && right instanceof String r) return l.compareTo(r);
+        if (left instanceof Boolean l && right instanceof Boolean r) return l.compareTo(r);
         throw new IllegalArgumentException("Cannot compare values: " + left + " and " + right);
     }
 }

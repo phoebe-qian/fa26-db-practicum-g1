@@ -12,4 +12,8 @@ public final class Database {
         return table;
     }
     public boolean hasTable(String name) { return tables.containsKey(name.toLowerCase()); }
+    public void replaceTable(String name, Table table) {
+        table(name);
+        tables.put(name.toLowerCase(), table);
+    }
 }
