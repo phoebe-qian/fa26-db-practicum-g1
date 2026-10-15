@@ -1,5 +1,8 @@
 package dbms;
 
+import dbms.data.Column;
+import dbms.data.Database;
+import dbms.data.Table;
 import dbms.data.ColumnType;
 import dbms.parser.JSqlParserAdapter;
 import dbms.parser.ast.BetweenExpressionAst;
@@ -16,13 +19,11 @@ import dbms.parser.ast.NotExpressionAst;
 import dbms.parser.ast.OrderByAst;
 import dbms.parser.ast.SelectAst;
 import dbms.parser.ast.IsNullAst;
-import dbms.parser.ast.LiteralAst;
 import dbms.planner.SimplePlanner;
 import dbms.planner.plan.FilterPlan;
 import dbms.planner.plan.ProjectPlan;
 import dbms.planner.plan.ScanPlan;
 import dbms.planner.plan.CreateTablePlan;
-import dbms.parser.ast.OrderByAst;
 import dbms.data.NullValue;
 import dbms.planner.plan.SortPlan;
 import org.junit.jupiter.api.Test;
@@ -41,7 +42,9 @@ class ParserPlannerTest {
         BinaryExpressionAst predicate = assertInstanceOf(BinaryExpressionAst.class, ast.where().orElseThrow());
         assertEquals(BinaryOperator.GREATER_THAN, predicate.operator());
 
-        ProjectPlan project = assertInstanceOf(ProjectPlan.class, new SimplePlanner().plan(ast));
+        Database database = new Database();
+        database.addTable("data", new Table(List.of(new Column("name"), new Column("age")), List.of()));
+        ProjectPlan project = assertInstanceOf(ProjectPlan.class, new SimplePlanner().plan(ast, database));
         FilterPlan filter = assertInstanceOf(FilterPlan.class, project.input());
         ScanPlan scan = assertInstanceOf(ScanPlan.class, filter.input());
         assertEquals("data", scan.tableName());
@@ -171,19 +174,29 @@ class ParserPlannerTest {
     /** Parsed LIMIT must not be silently dropped while the planner cannot execute it. */
     @Test void plannerRejectsLimitUntilSupported() {
         var ast = new JSqlParserAdapter().parse("SELECT * FROM data LIMIT 1");
-        assertThrows(IllegalArgumentException.class, () -> new SimplePlanner().plan(ast));
+        assertThrows(IllegalArgumentException.class, () -> new SimplePlanner().plan(ast, new Database()));
     }
 
     @Test void plannerCreatesSortPlanForOrderBy() {
-        SelectAst ast = assertInstanceOf(SelectAst.class,
-                new JSqlParserAdapter().parse("SELECT * FROM data ORDER BY age"));
+    SelectAst ast = assertInstanceOf(SelectAst.class,
+            new JSqlParserAdapter().parse(
+                    "SELECT * FROM data ORDER BY age"));
 
-        ProjectPlan project = assertInstanceOf(ProjectPlan.class,
-                new SimplePlanner().plan(ast));
-        SortPlan sort = assertInstanceOf(SortPlan.class, project.input());
+    Database database = new Database();
+    database.addTable("data", new Table(
+            List.of(new Column("name"), new Column("age")),
+            List.of()));
 
-        assertEquals(ast.orderBy(), sort.orderBy());
-    }
+    ProjectPlan project = assertInstanceOf(
+            ProjectPlan.class,
+            new SimplePlanner().plan(ast, database));
+
+    SortPlan sort = assertInstanceOf(
+            SortPlan.class,
+            project.input());
+
+    assertEquals(ast.orderBy(), sort.orderBy());
+}
 
     @Test void parsesIsNullAndIsNotNull() {
         SelectAst isNull = assertInstanceOf(SelectAst.class,
@@ -256,17 +269,37 @@ class ParserPlannerTest {
         }
     }
 
-    @Test void duplicateColumnMessageNamesTheColumn() {
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> new JSqlParserAdapter().parse("CREATE TABLE t (age INT, age TEXT)"));
+    @Test
+    void duplicateColumnMessageNamesTheColumn() {
+        IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class,
+                () -> new JSqlParserAdapter().parse(
+                        "CREATE TABLE t (age INT, age TEXT)")
+        );
+
         assertEquals("Duplicate column: age", error.getMessage());
     }
 
-    @Test void plansCreateTable() {
-        var ast = new JSqlParserAdapter().parse("CREATE TABLE people (name TEXT, age INTEGER)");
-        CreateTablePlan plan = assertInstanceOf(CreateTablePlan.class, new SimplePlanner().plan(ast));
+    @Test
+    void plansCreateTable() {
+        var ast = new JSqlParserAdapter().parse(
+                "CREATE TABLE people (name TEXT, age INTEGER)");
+
+        Database database = new Database();
+
+        CreateTablePlan plan = assertInstanceOf(
+                CreateTablePlan.class,
+                new SimplePlanner().plan(ast, database)
+        );
+
         assertEquals("people", plan.tableName());
-        assertEquals(List.of(new ColumnDefinitionAst("name", ColumnType.TEXT),
-                new ColumnDefinitionAst("age", ColumnType.INTEGER)), plan.columns());
+
+        assertEquals(
+                List.of(
+                        new ColumnDefinitionAst("name", ColumnType.TEXT),
+                        new ColumnDefinitionAst("age", ColumnType.INTEGER)
+                ),
+                plan.columns()
+        );
     }
 }

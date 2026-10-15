@@ -18,7 +18,7 @@ class EvaluatorTest {
                 List.of(new Row(List.of("Ada", 30L)), new Row(List.of("Lin", 20L)),
                         new Row(List.of("Ada", 40L)))));
         var ast = new JSqlParserAdapter().parse("SELECT DISTINCT name FROM data");
-        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
+        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database);
         assertEquals(List.of(new Row(List.of("Ada")), new Row(List.of("Lin"))), result.rows());
     }
 
@@ -27,7 +27,7 @@ class EvaluatorTest {
         database.addTable("data", new Table(List.of(new Column("name", ColumnType.TEXT), new Column("age", ColumnType.INTEGER)),
                 List.of(new Row(List.of("Ada", 30L)), new Row(List.of("Lin", 20L)))));
         var ast = new JSqlParserAdapter().parse("SELECT * FROM data WHERE age > 21");
-        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
+        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database);
         assertEquals(List.of(new Row(List.of("Ada", 30L))), result.rows());
     }
 
@@ -50,8 +50,9 @@ class EvaluatorTest {
 
     @Test void rejectsNonBooleanOperands() {
         var ast = new JSqlParserAdapter().parse("SELECT * FROM data WHERE name AND age > 21");
+        Database database = people();
         assertThrows(IllegalArgumentException.class,
-                () -> new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), people()));
+                () -> new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database));
     }
 
     private Database people() {
@@ -67,7 +68,7 @@ class EvaluatorTest {
 
     private void assertRows(Database database, String sql, Row... expected) {
         var ast = new JSqlParserAdapter().parse(sql);
-        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
+        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database);
         assertEquals(List.of(expected), result.rows());
     }
 
@@ -75,7 +76,7 @@ class EvaluatorTest {
         Database database = new Database();
         database.addTable("data", table);
         var ast = new JSqlParserAdapter().parse(sql);
-        return new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
+        return new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database);
     }
 
     private static final Table PEOPLE = new Table(List.of(new Column("name", ColumnType.TEXT), new Column("age", ColumnType.INTEGER)),

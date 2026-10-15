@@ -34,7 +34,7 @@ public final class Main {
                 if (sql.equalsIgnoreCase("exit") || sql.equalsIgnoreCase("quit")) break;
                 if (sql.isEmpty()) continue;
                 try {
-                    System.out.println(evaluator.evaluate(planner.plan(parser.parse(sql)), database));
+                    System.out.println(evaluator.evaluate(planner.plan(parser.parse(sql), database), database));
                 } catch (RuntimeException e) {
                     System.err.println("Error: " + e.getMessage());
                 }
