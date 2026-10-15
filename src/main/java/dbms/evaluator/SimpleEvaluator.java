@@ -15,7 +15,7 @@ public final class SimpleEvaluator implements Evaluator {
 
     @Override public Table evaluate(Plan plan, Database database) {
         if (plan instanceof ExplainPlan explain) {
-            return new Table(List.of(new Column("plan")),
+            return new Table(List.of(new Column("plan", ColumnType.TEXT)),
                     List.of(new Row(List.of(explain.input().toString()))));
         }
         if (plan instanceof ScanPlan scan) return database.table(scan.tableName());

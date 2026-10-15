@@ -191,6 +191,8 @@ class EvaluatorTest {
     @Test void notIsNullEqualsIsNotNull() {
         assertEquals(run(PEOPLE, "SELECT * FROM data WHERE age IS NOT NULL").rows(),
                     run(PEOPLE, "SELECT * FROM data WHERE NOT (age IS NULL)").rows());
+    }
+
     @Test void ordersRowsAscendingByDefault() {
         assertRows(people(), "SELECT * FROM data ORDER BY age",
                 row("Lin", 20L),

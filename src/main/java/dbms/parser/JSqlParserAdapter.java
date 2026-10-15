@@ -89,6 +89,9 @@ public final class JSqlParserAdapter implements SqlParser {
             if (plain.getJoins() != null || plain.getGroupBy() != null || plain.getHaving() != null) {
                 throw unsupported("Joins, grouping, and HAVING are not supported");
             }
+            if (explain && (plain.getOrderByElements() != null || plain.getLimit() != null)) {
+                throw unsupported("Only EXPLAIN SELECT without ORDER BY or LIMIT is supported");
+            }
             if (plain.getDistinct() != null && plain.getDistinct().getOnSelectItems() != null) {
                 throw unsupported("DISTINCT ON is not supported");
             }

@@ -8,6 +8,10 @@ import dbms.planner.plan.*;
 
 public final class SimplePlanner implements Planner {
 
+    public Plan plan(AstNode ast) {
+        return plan(ast, null);
+    }
+
     @Override
     public Plan plan(AstNode ast, Database database) {
 
@@ -48,7 +52,9 @@ public final class SimplePlanner implements Planner {
                     + ast.getClass().getSimpleName());
         }
 
-        validateNames(select, database);
+        if (database != null) {
+            validateNames(select, database);
+        }
 
         Plan plan = new ScanPlan(select.tableName());
 
@@ -135,7 +141,7 @@ public final class SimplePlanner implements Planner {
             validateColumns(between.high(), table, tableName);
 
         } else if (expression instanceof IsNullAst isNull) {
-            validateColumns(isNull.expression(), table, tableName);
+            validateColumns(isNull.operand(), table, tableName);
 
         } else if (!(expression instanceof LiteralAst)) {
             throw new IllegalArgumentException(
