@@ -112,6 +112,14 @@ public final class JSqlParserAdapter implements SqlParser {
         if (comparison != null) return binary((BinaryExpression) expression, comparison);
         if (expression instanceof AndExpression and) return booleanExpression(and, BooleanOperator.AND);
         if (expression instanceof OrExpression or) return booleanExpression(or, BooleanOperator.OR);
+        if (expression instanceof IsNullExpression isNull) return new IsNullAst(expression(isNull.getLeftExpression()), isNull.isNot());
+        if (expression instanceof EqualsTo binary) return binary(binary, BinaryOperator.EQUAL);
+        if (expression instanceof NotEqualsTo binary) return binary(binary, BinaryOperator.NOT_EQUAL);
+        if (expression instanceof GreaterThan binary) return binary(binary, BinaryOperator.GREATER_THAN);
+        if (expression instanceof GreaterThanEquals binary) return binary(binary, BinaryOperator.GREATER_THAN_OR_EQUAL);
+        if (expression instanceof MinorThan binary) return binary(binary, BinaryOperator.LESS_THAN);
+        if (expression instanceof MinorThanEquals binary) return binary(binary, BinaryOperator.LESS_THAN_OR_EQUAL);
+        if (expression instanceof net.sf.jsqlparser.expression.NullValue) return new LiteralAst(dbms.data.NullValue.INSTANCE); // handles = NULL and != NULL
         throw unsupported("Unsupported expression: " + expression);
     }
 
