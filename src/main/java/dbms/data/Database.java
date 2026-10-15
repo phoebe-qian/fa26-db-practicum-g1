@@ -11,4 +11,8 @@ public final class Database {
         if (table == null) throw new IllegalArgumentException("Unknown table: " + name);
         return table;
     }
+    public void replaceTable(String name, Table table) {
+        table(name);
+        tables.put(name.toLowerCase(), table);
+    }
 }
