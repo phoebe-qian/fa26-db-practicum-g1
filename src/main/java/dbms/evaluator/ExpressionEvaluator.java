@@ -13,6 +13,11 @@ public final class ExpressionEvaluator {
             return row.valueAt(input.columnIndex(column.name()));
         }
         if (expression instanceof LiteralAst literal) return literal.value();
+        if (expression instanceof IsNullAst isNull) {
+            //Unlike comparisons, IS [NOT] NULL never yeiles "unknown" (NullValue) but always true or false.
+            boolean isNullValue = NullValue.isNull(evaluate(isNull.operand(), row, input));
+            return isNull.negated() ? !isNullValue : isNullValue;
+        }
         if (expression instanceof BinaryExpressionAst binary) {
             Object left = evaluate(binary.left(), row, input);
             Object right = evaluate(binary.right(), row, input);
@@ -29,35 +34,60 @@ public final class ExpressionEvaluator {
             };
         }
         if (expression instanceof BooleanExpressionAst bool) {
-            boolean left = booleanValue(evaluate(bool.left(), row, input));
-            boolean right = booleanValue(evaluate(bool.right(), row, input));
+            Object left = evaluate(bool.left(), row, input);
+            Object right = evaluate(bool.right(), row, input);
             return switch (bool.operator()) {
-                case AND -> left && right;
-                case OR -> left || right;
+                case AND -> and(left, right);
+                case OR -> or(left, right);
             };
         }
         if (expression instanceof NotExpressionAst not) {
-            return !booleanValue(evaluate(not.expression(), row, input));
+            Boolean value = truth(evaluate(not.expression(), row, input));
+            return value == null ? NullValue.INSTANCE : !value;
         }
         if (expression instanceof BetweenExpressionAst between) {
             Object value = evaluate(between.value(), row, input);
             Object low = evaluate(between.low(), row, input);
             Object high = evaluate(between.high(), row, input);
-            return compare(value, low) >= 0 && compare(value, high) <= 0;
+            // value >= low AND value <= high; a NULL bound is unknown, and false still wins.
+            Object lower = NullValue.isNull(value) || NullValue.isNull(low)
+                    ? NullValue.INSTANCE : compare(value, low) >= 0;
+            Object upper = NullValue.isNull(value) || NullValue.isNull(high)
+                    ? NullValue.INSTANCE : compare(value, high) <= 0;
+            return and(lower, upper);
         }
         throw new UnsupportedOperationException("Unsupported expression: " + expression);
     }
 
-    private boolean booleanValue(Object value) {
+    /** TRUE, FALSE, or null when the operand is SQL unknown. */
+    private Boolean truth(Object value) {
+        if (NullValue.isNull(value)) return null;
         if (value instanceof Boolean result) return result;
         throw new IllegalArgumentException("Boolean operator requires a boolean operand");
     }
 
-    private int compare(Object left, Object right) {
+    private Object and(Object left, Object right) {
+        Boolean l = truth(left);
+        Boolean r = truth(right);
+        if (Boolean.FALSE.equals(l) || Boolean.FALSE.equals(r)) return false;
+        if (l == null || r == null) return NullValue.INSTANCE;
+        return true;
+    }
+
+    private Object or(Object left, Object right) {
+        Boolean l = truth(left);
+        Boolean r = truth(right);
+        if (Boolean.TRUE.equals(l) || Boolean.TRUE.equals(r)) return true;
+        if (l == null || r == null) return NullValue.INSTANCE;
+        return false;
+    }
+
+    int compare(Object left, Object right) {
         if (left instanceof Number l && right instanceof Number r) {
             return new BigDecimal(l.toString()).compareTo(new BigDecimal(r.toString()));
         }
         if (left instanceof String l && right instanceof String r) return l.compareTo(r);
+        if (left instanceof Boolean l && right instanceof Boolean r) return l.compareTo(r);
         throw new IllegalArgumentException("Cannot compare values: " + left + " and " + right);
     }
 }
