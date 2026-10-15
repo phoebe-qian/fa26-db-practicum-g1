@@ -17,6 +17,7 @@ import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
 import net.sf.jsqlparser.statement.Statement;
+import net.sf.jsqlparser.statement.ExplainStatement;
 import net.sf.jsqlparser.statement.delete.Delete;
 import net.sf.jsqlparser.statement.insert.Insert;
 import net.sf.jsqlparser.statement.select.AllColumns;
@@ -45,6 +46,24 @@ public final class JSqlParserAdapter implements SqlParser {
     @Override public AstNode parse(String sql) {
         try {
             Statement statement = CCJSqlParserUtil.parse(sql);
+
+          
+            boolean explain = statement instanceof ExplainStatement;
+
+            if (statement instanceof ExplainStatement explanation) {
+                if (explanation.getStatement() == null
+                        || (explanation.getOptions() != null
+                            && !explanation.getOptions().isEmpty())) {
+                    throw unsupported("Only EXPLAIN SELECT without options is supported");
+                }
+
+                statement = explanation.getStatement();
+
+                if (!(statement instanceof Select)) {
+                    throw unsupported("Only EXPLAIN SELECT is supported");
+                }
+            }
+
             if (statement instanceof Insert insert) return insert(insert);
             if (statement instanceof Update update) return update(update);
             if (statement instanceof Delete delete) return delete(delete);
@@ -86,11 +105,12 @@ public final class JSqlParserAdapter implements SqlParser {
                     ));
                 }
             }
-            return new SelectAst(table.getName(), selections,
+            SelectAst query = new SelectAst(table.getName(), selections,
                     Optional.ofNullable(plain.getWhere()).map(this::expression),
                     orderBy,
                     Optional.ofNullable(plain.getLimit()).map(this::limit),
                     plain.getDistinct() != null);
+            return explain ? new ExplainAst(query) : query;
         } catch (JSQLParserException e) {
             throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
         }
