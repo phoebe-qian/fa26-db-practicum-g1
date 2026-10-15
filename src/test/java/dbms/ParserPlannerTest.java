@@ -19,6 +19,7 @@ import dbms.planner.plan.ProjectPlan;
 import dbms.planner.plan.ScanPlan;
 import dbms.parser.ast.OrderByAst;
 import dbms.data.NullValue;
+import dbms.planner.plan.SortPlan;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -168,12 +169,15 @@ class ParserPlannerTest {
         assertThrows(IllegalArgumentException.class, () -> new SimplePlanner().plan(ast));
     }
 
-    /** Parsed ORDER BY must not be silently dropped while the planner cannot sort. */
-    @Test void plannerRejectsOrderByUntilSupported() {
-        var ast = new JSqlParserAdapter().parse("SELECT * FROM data ORDER BY age");
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                () -> new SimplePlanner().plan(ast));
-        assertEquals("ORDER BY is not supported", error.getMessage());
+    @Test void plannerCreatesSortPlanForOrderBy() {
+        SelectAst ast = assertInstanceOf(SelectAst.class,
+                new JSqlParserAdapter().parse("SELECT * FROM data ORDER BY age"));
+
+        ProjectPlan project = assertInstanceOf(ProjectPlan.class,
+                new SimplePlanner().plan(ast));
+        SortPlan sort = assertInstanceOf(SortPlan.class, project.input());
+
+        assertEquals(ast.orderBy(), sort.orderBy());
     }
 
     @Test void parsesIsNullAndIsNotNull() {

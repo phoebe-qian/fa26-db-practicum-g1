@@ -165,5 +165,48 @@ class EvaluatorTest {
     @Test void notIsNullEqualsIsNotNull() {
         assertEquals(run(PEOPLE, "SELECT * FROM data WHERE age IS NOT NULL").rows(),
                     run(PEOPLE, "SELECT * FROM data WHERE NOT (age IS NULL)").rows());
+    @Test void ordersRowsAscendingByDefault() {
+        assertRows(people(), "SELECT * FROM data ORDER BY age",
+                row("Lin", 20L),
+                row("Bea", 21L),
+                row("Di", 25L),
+                row("Ada", 30L),
+                row("Cy", 40L));
+    }
+
+    @Test void ordersRowsDescending() {
+        assertRows(people(), "SELECT * FROM data ORDER BY age DESC",
+                row("Cy", 40L),
+                row("Ada", 30L),
+                row("Di", 25L),
+                row("Bea", 21L),
+                row("Lin", 20L));
+    }
+
+    @Test void ordersRowsByMultipleKeys() {
+        Database database = new Database();
+        database.addTable("data", new Table(
+                List.of(new Column("name"), new Column("age")),
+                List.of(
+                        row("Bob", 25L),
+                        row("Ada", 30L),
+                        row("Grace", 25L),
+                        row("Lin", 20L)
+                )));
+
+        assertRows(database, "SELECT * FROM data ORDER BY age ASC, name DESC",
+                row("Lin", 20L),
+                row("Grace", 25L),
+                row("Bob", 25L),
+                row("Ada", 30L));
+    }
+
+    @Test void sortsBeforeProjectionWhenOrderColumnIsNotSelected() {
+        assertRows(people(), "SELECT name FROM data ORDER BY age",
+                new Row(List.of("Lin")),
+                new Row(List.of("Bea")),
+                new Row(List.of("Di")),
+                new Row(List.of("Ada")),
+                new Row(List.of("Cy")));
     }
 }
