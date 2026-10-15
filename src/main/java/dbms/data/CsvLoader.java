@@ -14,16 +14,18 @@ public final class CsvLoader {
     public Table load(Path path) throws IOException {
         CSVFormat format = CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).build();
         try (CSVParser parser = CSVParser.parse(path, StandardCharsets.UTF_8, format)) {
-            List<Column> columns = parser.getHeaderNames().stream().map(Column::new).toList();
+            List<String> names = parser.getHeaderNames();
             List<Row> rows = new ArrayList<>();
             for (CSVRecord record : parser) {
                 List<Object> values = new ArrayList<>();
                 // Loop by column count so a short line like "Ada" still gets a NULL for the missing cell.
-                for (int i = 0; i < columns.size(); i++) {
+                for (int i = 0; i < names.size(); i++) {
                     values.add(record.isSet(i) ? parseValue(record.get(i)) : NullValue.INSTANCE);
                 }
                 rows.add(new Row(values));
             }
+            List<Column> columns = new ArrayList<>();
+                for (int i = 0; i < names.size(); i++) columns.add(new Column(names.get(i), inferType(rows, i)));
             return new Table(columns, rows);
         }
     }
@@ -33,5 +35,15 @@ public final class CsvLoader {
         try { return Long.valueOf(value); } catch (NumberFormatException ignored) { }
         try { return Double.valueOf(value); } catch (NumberFormatException ignored) { }
         return value;
+    }
+
+    private ColumnType inferType(List<Row> rows, int column) {
+        ColumnType type = ColumnType.INTEGER;
+        for (Row row : rows) {
+            Object value = row.valueAt(column);
+            if (value instanceof String) return ColumnType.TEXT;
+            if (value instanceof Double) type = ColumnType.DOUBLE;
+        }
+        return type;
     }
 }

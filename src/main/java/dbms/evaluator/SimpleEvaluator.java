@@ -25,6 +25,7 @@ public final class SimpleEvaluator implements Evaluator {
         if (plan instanceof SortPlan sort) return sort(sort, database);
         if (plan instanceof ProjectPlan project) return project(project, database);
         if (plan instanceof DistinctPlan distinct) return distinct(distinct, database);
+        if (plan instanceof CreateTablePlan create) return createTable(create, database);
         if (plan instanceof InsertPlan insert) return insert(insert, database);
         if (plan instanceof UpdatePlan update) return update(update, database);
         if (plan instanceof DeletePlan delete) return delete(delete, database);
@@ -139,7 +140,7 @@ public final class SimpleEvaluator implements Evaluator {
         if (plan.expressions().size() == 1 && plan.expressions().get(0) instanceof ColumnAst column
                 && column.name().equals("*")) return input;
 
-        List<Column> schema = plan.expressions().stream().map(this::projectedColumn).toList();
+        List<Column> schema = plan.expressions().stream().map(e -> projectedColumn(e, input)).toList();
         List<Row> rows = input.rows().stream().map(row -> {
             List<Object> values = plan.expressions().stream()
                     .map(expression -> expressions.evaluate(expression, row, input)).toList();
@@ -154,8 +155,21 @@ public final class SimpleEvaluator implements Evaluator {
         return new Table(input.schema(), rows);
     }
 
-    private Column projectedColumn(ExpressionAst expression) {
-        if (expression instanceof ColumnAst column) return new Column(column.name());
+    private Column projectedColumn(ExpressionAst expression, Table input) {
+        if (expression instanceof ColumnAst column) {
+            return new Column(column.name(), input.schema().get(input.columnIndex(column.name())).type());
+        }
         throw new UnsupportedOperationException("Only column projection is supported");
+    }
+
+    private Table createTable(CreateTablePlan plan, Database database) {
+        if (database.hasTable(plan.tableName())) {
+            throw new IllegalArgumentException("Table already exists: " + plan.tableName());
+        }
+        List<Column> schema = plan.columns().stream()
+                .map(column -> new Column(column.name(), column.type())).toList();
+        Table table = new Table(schema, List.of());
+        database.addTable(plan.tableName(), table);
+        return table;
     }
 }

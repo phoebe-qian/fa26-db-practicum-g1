@@ -1,5 +1,6 @@
 package dbms;
 
+import dbms.data.ColumnType;
 import dbms.parser.JSqlParserAdapter;
 import dbms.parser.ast.BetweenExpressionAst;
 import dbms.parser.ast.BinaryExpressionAst;
@@ -7,9 +8,12 @@ import dbms.parser.ast.BinaryOperator;
 import dbms.parser.ast.BooleanExpressionAst;
 import dbms.parser.ast.BooleanOperator;
 import dbms.parser.ast.ColumnAst;
+import dbms.parser.ast.ColumnDefinitionAst;
+import dbms.parser.ast.CreateTableAst;
 import dbms.parser.ast.ExpressionAst;
 import dbms.parser.ast.LiteralAst;
 import dbms.parser.ast.NotExpressionAst;
+import dbms.parser.ast.OrderByAst;
 import dbms.parser.ast.SelectAst;
 import dbms.parser.ast.IsNullAst;
 import dbms.parser.ast.LiteralAst;
@@ -17,6 +21,7 @@ import dbms.planner.SimplePlanner;
 import dbms.planner.plan.FilterPlan;
 import dbms.planner.plan.ProjectPlan;
 import dbms.planner.plan.ScanPlan;
+import dbms.planner.plan.CreateTablePlan;
 import dbms.parser.ast.OrderByAst;
 import dbms.data.NullValue;
 import dbms.planner.plan.SortPlan;
@@ -195,5 +200,73 @@ class ParserPlannerTest {
                 new JSqlParserAdapter().parse("SELECT * FROM data WHERE age = NULL"));
         assertEquals(new BinaryExpressionAst(new ColumnAst("age"), BinaryOperator.EQUAL,
                 new LiteralAst(NullValue.INSTANCE)), ast.where().orElseThrow());
+    }
+
+    @Test void parsesCreateTable() {
+        CreateTableAst ast = assertInstanceOf(CreateTableAst.class,
+                new JSqlParserAdapter().parse("CREATE TABLE people (name TEXT, age INTEGER, score DOUBLE);"));
+        assertEquals("people", ast.tableName());
+        assertEquals(List.of(
+                new ColumnDefinitionAst("name", ColumnType.TEXT),
+                new ColumnDefinitionAst("age", ColumnType.INTEGER),
+                new ColumnDefinitionAst("score", ColumnType.DOUBLE)), ast.columns());
+    }
+
+    @Test void mapsTypeAliasesCaseInsensitively() {
+        JSqlParserAdapter parser = new JSqlParserAdapter();
+        CreateTableAst ast = assertInstanceOf(CreateTableAst.class, parser.parse(
+                "CREATE TABLE t (a int, b INTEGER, c bigint, d double, e FLOAT, f real, g varchar, h text)"));
+        assertEquals(List.of(ColumnType.INTEGER, ColumnType.INTEGER, ColumnType.INTEGER,
+                        ColumnType.DOUBLE, ColumnType.DOUBLE, ColumnType.DOUBLE,
+                        ColumnType.TEXT, ColumnType.TEXT),
+                ast.columns().stream().map(ColumnDefinitionAst::type).toList());
+    }
+
+    @Test void createTableKeepsColumnOrderAndNameSpelling() {
+        CreateTableAst ast = assertInstanceOf(CreateTableAst.class,
+                new JSqlParserAdapter().parse("CREATE TABLE T (Zed INT, alpha TEXT)"));
+        assertEquals(List.of("Zed", "alpha"), ast.columns().stream().map(ColumnDefinitionAst::name).toList());
+    }
+
+    @Test void rejectsMalformedCreateTable() {
+        JSqlParserAdapter parser = new JSqlParserAdapter();
+        for (String sql : List.of(
+                "CREATE TABLE t (a INT, a TEXT)",             // duplicate column
+                "CREATE TABLE t (a INT, A INT)",              // duplicate, case-insensitive
+                "CREATE TABLE t (a BOOLEAN)",                 // unsupported type
+                "CREATE TABLE t (a DATE)",
+                "CREATE TABLE t (a INT NOT NULL)",            // constraints
+                "CREATE TABLE t (a INT PRIMARY KEY)",
+                "CREATE TABLE t (a INT, PRIMARY KEY (a))",    // table-level constraint
+                "CREATE TABLE t (a VARCHAR(20))",             // type parameters
+                "CREATE TABLE t (a DECIMAL(10, 2))",
+                "CREATE TABLE IF NOT EXISTS t (a INT)",
+                "CREATE TABLE t AS SELECT * FROM data",
+                "CREATE TABLE t LIKE data")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> parser.parse(sql), sql);
+            assertFalse(error.getMessage().startsWith("Invalid SQL"), sql);
+        }
+    }
+
+    @Test void rejectsSyntacticallyBrokenCreateTable() {
+        JSqlParserAdapter parser = new JSqlParserAdapter();
+        for (String sql : List.of("CREATE TABLE t ()", "CREATE TABLE t", "CREATE TABLE (a INT)",
+                "CREATE TABLE t (a)", "CREATE TABLE t (a INT,)", "CREATE TABLE t (a INT")) {
+            assertThrows(IllegalArgumentException.class, () -> parser.parse(sql), sql);
+        }
+    }
+
+    @Test void duplicateColumnMessageNamesTheColumn() {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> new JSqlParserAdapter().parse("CREATE TABLE t (age INT, age TEXT)"));
+        assertEquals("Duplicate column: age", error.getMessage());
+    }
+
+    @Test void plansCreateTable() {
+        var ast = new JSqlParserAdapter().parse("CREATE TABLE people (name TEXT, age INTEGER)");
+        CreateTablePlan plan = assertInstanceOf(CreateTablePlan.class, new SimplePlanner().plan(ast));
+        assertEquals("people", plan.tableName());
+        assertEquals(List.of(new ColumnDefinitionAst("name", ColumnType.TEXT),
+                new ColumnDefinitionAst("age", ColumnType.INTEGER)), plan.columns());
     }
 }

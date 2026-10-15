@@ -5,11 +5,13 @@ import dbms.parser.ast.ExplainAst;
 import dbms.parser.ast.DeleteAst;
 import dbms.parser.ast.InsertAst;
 import dbms.parser.ast.SelectAst;
+import dbms.parser.ast.CreateTableAst;
 import dbms.parser.ast.UpdateAst;
 import dbms.planner.plan.*;
 
 public final class SimplePlanner implements Planner {
     @Override public Plan plan(AstNode ast) {
+        if (ast instanceof CreateTableAst create) return new CreateTablePlan(create.tableName(), create.columns());
         if (ast instanceof ExplainAst explain) return new ExplainPlan(plan(explain.query()));
         if (ast instanceof InsertAst insert) {
             return new InsertPlan(insert.tableName(), insert.columns(), insert.rows());
