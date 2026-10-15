@@ -14,20 +14,20 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class EvaluatorTest {
     @Test void distinctRemovesDuplicatesAfterProjection() {
         Database database = new Database();
-        database.addTable("data", new Table(List.of(new Column("name"), new Column("age")),
+        database.addTable("data", new Table(List.of(new Column("name", ColumnType.TEXT), new Column("age", ColumnType.INTEGER)),
                 List.of(new Row(List.of("Ada", 30L)), new Row(List.of("Lin", 20L)),
                         new Row(List.of("Ada", 40L)))));
         var ast = new JSqlParserAdapter().parse("SELECT DISTINCT name FROM data");
-        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
+        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database);
         assertEquals(List.of(new Row(List.of("Ada")), new Row(List.of("Lin"))), result.rows());
     }
 
     @Test void filtersRowsForInitialQuery() {
         Database database = new Database();
-        database.addTable("data", new Table(List.of(new Column("name"), new Column("age")),
+        database.addTable("data", new Table(List.of(new Column("name", ColumnType.TEXT), new Column("age", ColumnType.INTEGER)),
                 List.of(new Row(List.of("Ada", 30L)), new Row(List.of("Lin", 20L)))));
         var ast = new JSqlParserAdapter().parse("SELECT * FROM data WHERE age > 21");
-        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
+        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database);
         assertEquals(List.of(new Row(List.of("Ada", 30L))), result.rows());
     }
 
@@ -75,13 +75,14 @@ class EvaluatorTest {
 
     @Test void rejectsNonBooleanOperands() {
         var ast = new JSqlParserAdapter().parse("SELECT * FROM data WHERE name AND age > 21");
+        Database database = people();
         assertThrows(IllegalArgumentException.class,
-                () -> new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), people()));
+                () -> new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database));
     }
 
     private Database people() {
         Database database = new Database();
-        database.addTable("data", new Table(List.of(new Column("name"), new Column("age")), List.of(
+        database.addTable("data", new Table(List.of(new Column("name", ColumnType.TEXT), new Column("age", ColumnType.INTEGER)), List.of(
                 row("Ada", 30L), row("Lin", 20L), row("Bea", 21L), row("Di", 25L), row("Cy", 40L))));
         return database;
     }
@@ -92,7 +93,7 @@ class EvaluatorTest {
 
     private void assertRows(Database database, String sql, Row... expected) {
         var ast = new JSqlParserAdapter().parse(sql);
-        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
+        Table result = new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database);
         assertEquals(List.of(expected), result.rows());
     }
 
@@ -100,10 +101,10 @@ class EvaluatorTest {
         Database database = new Database();
         database.addTable("data", table);
         var ast = new JSqlParserAdapter().parse(sql);
-        return new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
+        return new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database);
     }
 
-    private static final Table PEOPLE = new Table(List.of(new Column("name"), new Column("age")),
+    private static final Table PEOPLE = new Table(List.of(new Column("name", ColumnType.TEXT), new Column("age", ColumnType.INTEGER)),
             List.of(new Row(List.of("Ada", 30L)),
                     new Row(List.of("Lin", 20L)),
                     new Row(List.of("Nobody", NullValue.INSTANCE))));
@@ -120,7 +121,7 @@ class EvaluatorTest {
     }
 
     @Test void nullEqualsNullIsNotTrue() {
-        Table table = new Table(List.of(new Column("a"), new Column("b")),
+        Table table = new Table(List.of(new Column("a", ColumnType.INTEGER), new Column("b", ColumnType.INTEGER)),
                 List.of(new Row(List.of(NullValue.INSTANCE, NullValue.INSTANCE)),
                         new Row(List.of(1L, 1L))));
         Table result = run(table, "SELECT * FROM data WHERE a = b");
@@ -141,5 +142,97 @@ class EvaluatorTest {
         // Unknown OR true is true, so the null-age row is kept when the other side matches.
         assertEquals(List.of(new Row(List.of("Ada", 30L)), nobody),
                 run(PEOPLE, "SELECT * FROM data WHERE age > 21 OR name = 'Nobody'").rows());
+    }
+
+    @Test void isNullKeepsOnlyNullRows() {
+        Table result = run(PEOPLE, "SELECT * FROM data WHERE age IS NULL");
+        assertEquals(List.of(new Row(List.of("Nobody", NullValue.INSTANCE))), result.rows());
+    }
+
+    @Test void isNotNullKeepsOnlyNonNullRows() {
+        Table result = run(PEOPLE, "SELECT * FROM data WHERE age IS NOT NULL");
+        assertEquals(List.of(new Row(List.of("Ada", 30L)), new Row(List.of("Lin", 20L))), result.rows());
+    }
+
+    @Test void isNullAndIsNotNullPartitionTheTable() {
+        // unlike comparisons, IS [NOT] NULL is never "unknown", so no row is lost between the two
+        int nulls = run(PEOPLE, "SELECT * FROM data WHERE age IS NULL").rows().size();
+        int nonNulls = run(PEOPLE, "SELECT * FROM data WHERE age IS NOT NULL").rows().size();
+        assertEquals(PEOPLE.rows().size(), nulls + nonNulls);
+    }
+
+    @Test void isNullOnTableWithoutNullsReturnsNothing() {
+        Table table = new Table(List.of(new Column("a")),
+                List.of(new Row(List.of(1L)), new Row(List.of(2L))));
+        assertEquals(List.of(), run(table, "SELECT * FROM data WHERE a IS NULL").rows());
+        assertEquals(table.rows(), run(table, "SELECT * FROM data WHERE a IS NOT NULL").rows());
+    }
+
+    @Test void equalsNullLiteralIsNeverTrue() {
+        assertEquals(List.of(), run(PEOPLE, "SELECT * FROM data WHERE age = NULL").rows());
+        assertEquals(List.of(), run(PEOPLE, "SELECT * FROM data WHERE age != NULL").rows());
+    }
+
+    @Test void nullLiteralIsNull() {
+        assertEquals(PEOPLE.rows(), run(PEOPLE, "SELECT * FROM data WHERE NULL IS NULL").rows());
+    }
+
+    @Test void isNullWithOrKeepsNullRows() {
+        Table result = run(PEOPLE, "SELECT * FROM data WHERE age IS NULL OR age < 25");
+        assertEquals(List.of(new Row(List.of("Lin", 20L)),
+                            new Row(List.of("Nobody", NullValue.INSTANCE))), result.rows());
+    }
+
+    @Test void isNotNullWithAnd() {
+        Table result = run(PEOPLE, "SELECT * FROM data WHERE age IS NOT NULL AND age > 25");
+        assertEquals(List.of(new Row(List.of("Ada", 30L))), result.rows());
+    }
+
+    @Test void notIsNullEqualsIsNotNull() {
+        assertEquals(run(PEOPLE, "SELECT * FROM data WHERE age IS NOT NULL").rows(),
+                    run(PEOPLE, "SELECT * FROM data WHERE NOT (age IS NULL)").rows());
+    @Test void ordersRowsAscendingByDefault() {
+        assertRows(people(), "SELECT * FROM data ORDER BY age",
+                row("Lin", 20L),
+                row("Bea", 21L),
+                row("Di", 25L),
+                row("Ada", 30L),
+                row("Cy", 40L));
+    }
+
+    @Test void ordersRowsDescending() {
+        assertRows(people(), "SELECT * FROM data ORDER BY age DESC",
+                row("Cy", 40L),
+                row("Ada", 30L),
+                row("Di", 25L),
+                row("Bea", 21L),
+                row("Lin", 20L));
+    }
+
+    @Test void ordersRowsByMultipleKeys() {
+        Database database = new Database();
+        database.addTable("data", new Table(
+                List.of(new Column("name"), new Column("age")),
+                List.of(
+                        row("Bob", 25L),
+                        row("Ada", 30L),
+                        row("Grace", 25L),
+                        row("Lin", 20L)
+                )));
+
+        assertRows(database, "SELECT * FROM data ORDER BY age ASC, name DESC",
+                row("Lin", 20L),
+                row("Grace", 25L),
+                row("Bob", 25L),
+                row("Ada", 30L));
+    }
+
+    @Test void sortsBeforeProjectionWhenOrderColumnIsNotSelected() {
+        assertRows(people(), "SELECT name FROM data ORDER BY age",
+                new Row(List.of("Lin")),
+                new Row(List.of("Bea")),
+                new Row(List.of("Di")),
+                new Row(List.of("Ada")),
+                new Row(List.of("Cy")));
     }
 }
