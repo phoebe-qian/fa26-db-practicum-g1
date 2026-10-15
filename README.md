@@ -46,6 +46,8 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - WHERE with a single comparison (= != > >= < <=); NULL makes the comparison unknown and the row is dropped
 - Boolean WHERE (AND/OR/NOT, BETWEEN); NULL is unknown
 - EXPLAIN SELECT returns the plan without executing the query
+- INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
+- ORDER BY with multiple sort keys and ASC/DESC
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong
 
@@ -59,5 +61,5 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 - Joins, subqueries, GROUP BY/aggregates, windows
 - UNION, arithmetic, LIKE/IN
-- INSERT/UPDATE/DELETE, DDL
+- DDL
 - Persistence, optimizer
