@@ -48,11 +48,6 @@ public final class SimplePlanner implements Planner {
                     + ast.getClass().getSimpleName());
         }
 
-        if (select.limit().isPresent()) {
-            throw new IllegalArgumentException(
-                    "LIMIT is not supported");
-        }
-
         validateNames(select, database);
 
         Plan plan = new ScanPlan(select.tableName());
@@ -70,11 +65,8 @@ public final class SimplePlanner implements Planner {
         }
 
         plan = new ProjectPlan(plan, select.selections());
-
-        if (select.distinct()) {
-            plan = new DistinctPlan(plan);
-        }
-
+        if (select.distinct()) plan = new DistinctPlan(plan);
+        if (select.limit().isPresent()) plan = new LimitPlan(plan, select.limit().get());
         return plan;
     }
 

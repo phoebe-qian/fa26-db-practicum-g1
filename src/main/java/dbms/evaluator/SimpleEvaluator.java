@@ -7,8 +7,6 @@ import dbms.parser.ast.ExpressionAst;
 import dbms.planner.plan.*;
 import dbms.parser.ast.OrderByAst;
 import java.util.ArrayList;
-
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -25,6 +23,7 @@ public final class SimpleEvaluator implements Evaluator {
         if (plan instanceof SortPlan sort) return sort(sort, database);
         if (plan instanceof ProjectPlan project) return project(project, database);
         if (plan instanceof DistinctPlan distinct) return distinct(distinct, database);
+        if (plan instanceof LimitPlan limit) return limit(limit, database);
         if (plan instanceof CreateTablePlan create) return createTable(create, database);
         if (plan instanceof InsertPlan insert) return insert(insert, database);
         if (plan instanceof UpdatePlan update) return update(update, database);
@@ -155,6 +154,12 @@ public final class SimpleEvaluator implements Evaluator {
         return new Table(input.schema(), rows);
     }
 
+    /** Keeps the first {@code count} rows of the input, in input order. */
+    private Table limit(LimitPlan plan, Database database) {
+        Table input = evaluate(plan.input(), database);
+        List<Row> rows = input.rows().stream().limit(plan.count()).toList();
+        return new Table(input.schema(), rows);
+    }
     private Column projectedColumn(ExpressionAst expression, Table input) {
         if (expression instanceof ColumnAst column) {
             return new Column(column.name(), input.schema().get(input.columnIndex(column.name())).type());

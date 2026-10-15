@@ -48,6 +48,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - Boolean WHERE (AND/OR/NOT, BETWEEN)
 - Unknown table and column names error before the query runs, on empty and non-empty tables
 - Boolean WHERE (AND/OR/NOT, BETWEEN); NULL is unknown
+- LIMIT n (first n rows)
 - EXPLAIN SELECT returns the plan without executing the query
 - INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
 - ORDER BY with multiple sort keys and ASC/DESC
@@ -58,7 +59,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 - EXPLAIN with cost estimates (after Planner cost estimates #27)
 - ORDER BY
-- LIMIT/OFFSET
+- OFFSET
 
 ### Out of scope for now
 
