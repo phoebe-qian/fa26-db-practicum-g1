@@ -12,6 +12,7 @@ import dbms.parser.SqlParser;
 import dbms.planner.Planner;
 import dbms.planner.SimplePlanner;
 
+import javax.swing.SwingUtilities;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -22,6 +23,17 @@ public final class Main {
     private Main() {}
 
     public static void main(String[] args) throws IOException {
+        if (args.length == 0 || "--gui".equalsIgnoreCase(args[0])) {
+            SwingUtilities.invokeLater(() -> {
+                try {
+                    new DbGui().setVisible(true);
+                } catch (IOException e) {
+                    throw new RuntimeException("Unable to initialize database GUI", e);
+                }
+            });
+            return;
+        }
+
         Path csvPath = csvPath(args);
         Database database = new Database();
         database.addTable("data", new CsvLoader().load(csvPath));
