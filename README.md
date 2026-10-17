@@ -40,7 +40,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 ### Currently supported
 
 - Load one CSV as table data
-- CREATE TABLE name (col type, ...) registers a new empty table that can be queried; types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, TEXT/VARCHAR (declared types are recorded but not yet enforced)
+- CREATE TABLE name (col type, ...) registers a new empty table that can be queried; types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, TEXT/VARCHAR, and INSERT and UPDATE reject a value that does not match the column type
 - SELECT columns or *
 - SELECT DISTINCT columns or *
 - FROM one table
