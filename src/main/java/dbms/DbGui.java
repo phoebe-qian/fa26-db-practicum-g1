@@ -182,7 +182,7 @@ public final class DbGui extends JFrame {
         StringBuilder sb = new StringBuilder();
         sb.append("+");
         for (int width : widths) {
-            sb.append("-").append("-".repeat(Math.max(0, width + 2))).append("+");
+            sb.append("-").append("-".repeat(Math.max(0, width + 1))).append("+");
         }
         return sb.toString();
     }
