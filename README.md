@@ -45,9 +45,8 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - SELECT DISTINCT columns or *
 - FROM one table
 - WHERE with a single comparison (= != > >= < <=); NULL makes the comparison unknown and the row is dropped
-- Boolean WHERE (AND/OR/NOT, BETWEEN)
-- Unknown table and column names error before the query runs, on empty and non-empty tables
 - Boolean WHERE (AND/OR/NOT, BETWEEN); NULL is unknown
+- Unknown table and column names error before the query runs, on empty and non-empty tables
 - LIMIT n (first n rows)
 - EXPLAIN SELECT returns the plan without executing the query
 - INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
@@ -58,14 +57,12 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 ### To-be supported
 
 - EXPLAIN with cost estimates (after Planner cost estimates #27)
-- ORDER BY
 - OFFSET
 
 ### Out of scope for now
 
 - Joins, subqueries, GROUP BY/aggregates, windows
 - UNION, arithmetic, LIKE/IN
-- INSERT/UPDATE/DELETE, DDL other than CREATE TABLE
+- DDL other than CREATE TABLE
 - CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
-- DDL
-- Persistence, optimizer
+- Persistence
