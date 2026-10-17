@@ -9,7 +9,7 @@ mvn test
 ```
 
 ```
-mvn -q exec:java -Dexec.args="--csv data/sample.csv"
+mvn -q exec:java -Dexec.args="--csv data/sample-5-ppl.csv"
 ```
 
 ## Issues, branches, and PRs
@@ -70,16 +70,24 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - DDL
 - Persistence, optimizer
 
-## Dataset
+## Sample datasets
 
-Washington State electric-vehicle registrations, from the Washington State Department of Licensing, under the Open Database License. The file is not in git.
+Two CSV files in the `data` directory can be loaded as the `data` table. 
+Use the small one (`data/sample-5-ppl.csv`) to try a query. 
+Use the large one (`data/sample-300k-evs.csv`) when the query should read hundreds of thousands of rows.
+
+### Small one: Five people
+
+`data/sample-5-ppl.csv` is in git.
 
 ```
-sh scripts/download-wa-ev.sh
+mvn -q exec:java -Dexec.args="--csv data/sample-5-ppl.csv"
 ```
 
-```
-mvn -q exec:java -Dexec.args="--csv data/wa-ev.csv"
-```
+### 300,000 electric vehicles
 
-Row counts and scan timings are in `data/wa-ev.md`.
+`data/sample-300k-evs.csv` needs to be downloaded locally from the web via `sh scripts/download-sample-300k-evs.sh`.
+
+```
+mvn -q exec:java -Dexec.args="--csv data/sample-300k-evs.csv"
+```

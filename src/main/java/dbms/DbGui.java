@@ -35,7 +35,7 @@ public final class DbGui extends JFrame {
 
         loadSampleCsv();
         buildUi();
-        setStatus("Loaded sample database from data/sample.csv");
+        setStatus("Loaded sample database from data/sample-5-ppl.csv");
     }
 
     private void buildUi() {
@@ -133,7 +133,7 @@ public final class DbGui extends JFrame {
     }
 
     private void loadSampleCsv() throws IOException {
-        database.addTable("data", new CsvLoader().load(Path.of("data", "sample.csv")));
+        database.addTable("data", new CsvLoader().load(Path.of("data", "sample-5-ppl.csv")));
     }
 
     private void runSql() {

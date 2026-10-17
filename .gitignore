@@ -14,5 +14,5 @@ target/
 .DS_Store
 Thumbs.db
 
-# Downloaded calibration data. See data/wa-ev.md.
-data/wa-ev.csv
+# Downloaded 300k-car sample. See data/sample-300k-evs.md. See README.md
+data/sample-300k-evs.csv
