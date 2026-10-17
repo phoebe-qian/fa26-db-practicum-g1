@@ -28,15 +28,15 @@ public final class DbGui extends JFrame {
     private final JTextArea sqlArea = new JTextArea(4, 60);
     private final JTextArea history = new JTextArea();
 
-    public DbGui() throws IOException {
+    public DbGui(Path csvPath) throws IOException {
         super("Mini DB Demo");
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setSize(1000, 700);
         setLocationRelativeTo(null);
 
-        loadSampleCsv();
+        loadCsv(csvPath);
         buildUi();
-        appendHistory("Loaded sample database from data/sample.csv");
+        appendHistory("Loaded 'data' from " + csvPath);
     }
 
     private void buildUi() {
@@ -74,8 +74,8 @@ public final class DbGui extends JFrame {
         content.add(input, BorderLayout.SOUTH);
     }
 
-    private void loadSampleCsv() throws IOException {
-        database.addTable("data", new CsvLoader().load(Path.of("data", "sample.csv")));
+    private void loadCsv(Path csvPath) throws IOException {
+        database.addTable("data", new CsvLoader().load(csvPath));
     }
 
     private void runSql() {

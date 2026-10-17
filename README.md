@@ -8,8 +8,16 @@ CS 4321 Group 1 database practicum.
 mvn test
 ```
 
+Terminal:
+
 ```
 mvn -q exec:java -Dexec.args="--csv data/sample.csv"
+```
+
+Window:
+
+```
+mvn -q exec:java -Dexec.args="--gui --csv data/sample.csv"
 ```
 
 ## Issues, branches, and PRs
