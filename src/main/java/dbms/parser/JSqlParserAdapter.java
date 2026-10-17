@@ -155,17 +155,20 @@ public final class JSqlParserAdapter implements SqlParser {
 
     private InsertAst insert(Insert insert) {
         if (insert.getTable() == null
-            || !(insert.getSelect() instanceof net.sf.jsqlparser.statement.select.Values valuesClause)
-                || insert.isOnlyDefaultValues() || insert.isModifierIgnore()
-                || insert.isOverwrite() || insert.getConflictAction() != null
-                || insert.getConflictTarget() != null || insert.getReturningClause() != null
-                || insert.getOutputClause() != null || insert.getOracleHint() != null
-                || insert.getPartitions() != null && !insert.getPartitions().isEmpty()
-                || insert.getWithItemsList() != null && !insert.getWithItemsList().isEmpty()
-                || insert.getDuplicateUpdateSets() != null && !insert.getDuplicateUpdateSets().isEmpty()
-                || insert.getSetUpdateSets() != null && !insert.getSetUpdateSets().isEmpty()) {
+                || !(insert.getSelect() instanceof net.sf.jsqlparser.statement.select.Values valuesClause)) {
             throw unsupported("Only INSERT INTO ... VALUES is supported");
         }
+        reject(insert.isOnlyDefaultValues(), "DEFAULT VALUES");
+        reject(insert.isModifierIgnore(), "INSERT IGNORE");
+        reject(insert.isOverwrite(), "INSERT OVERWRITE");
+        reject(insert.getConflictAction() != null || insert.getConflictTarget() != null, "ON CONFLICT");
+        reject(insert.getReturningClause() != null, "RETURNING");
+        reject(insert.getOutputClause() != null, "OUTPUT");
+        reject(insert.getOracleHint() != null, "an Oracle hint");
+        reject(present(insert.getPartitions()), "PARTITION");
+        reject(present(insert.getWithItemsList()), "WITH");
+        reject(present(insert.getDuplicateUpdateSets()), "ON DUPLICATE KEY UPDATE");
+        reject(present(insert.getSetUpdateSets()), "INSERT SET");
         List<?> parsedValues = valuesClause.getExpressions();
         List<List<?>> parsedRows = new ArrayList<>();
         if (parsedValues.stream().allMatch(ParenthesedExpressionList.class::isInstance)) {
@@ -190,15 +193,18 @@ public final class JSqlParserAdapter implements SqlParser {
     }
 
     private UpdateAst update(Update update) {
-        if (update.getTable() == null || update.getFromItem() != null || update.getJoins() != null
-                && !update.getJoins().isEmpty() || update.getStartJoins() != null
-                && !update.getStartJoins().isEmpty() || update.getLimit() != null
-                || update.getOrderByElements() != null && !update.getOrderByElements().isEmpty()
-                || update.getReturningClause() != null || update.getOutputClause() != null
-                || update.getWithItemsList() != null && !update.getWithItemsList().isEmpty()
-                || update.getPreferringClause() != null || update.getOracleHint() != null) {
+        if (update.getTable() == null) {
             throw unsupported("Only UPDATE table SET assignments with an optional WHERE is supported");
         }
+        reject(update.getFromItem() != null, "UPDATE FROM");
+        reject(present(update.getJoins()) || present(update.getStartJoins()), "JOIN");
+        reject(update.getLimit() != null, "LIMIT");
+        reject(present(update.getOrderByElements()), "ORDER BY");
+        reject(update.getReturningClause() != null, "RETURNING");
+        reject(update.getOutputClause() != null, "OUTPUT");
+        reject(present(update.getWithItemsList()), "WITH");
+        reject(update.getPreferringClause() != null, "PREFERRING");
+        reject(update.getOracleHint() != null, "an Oracle hint");
         List<AssignmentAst> assignments = new ArrayList<>();
         for (UpdateSet set : update.getUpdateSets()) {
             if (set.getColumns().size() != set.getValues().size()) {
@@ -215,16 +221,19 @@ public final class JSqlParserAdapter implements SqlParser {
     }
 
     private DeleteAst delete(Delete delete) {
-        if (delete.getTable() == null || delete.getTables() != null && delete.getTables().size() > 1
-                || delete.getUsingList() != null && !delete.getUsingList().isEmpty()
-                || delete.getJoins() != null && !delete.getJoins().isEmpty()
-                || delete.getLimit() != null || delete.getOrderByElements() != null
-                && !delete.getOrderByElements().isEmpty() || delete.getReturningClause() != null
-                || delete.getOutputClause() != null || delete.getWithItemsList() != null
-                && !delete.getWithItemsList().isEmpty() || delete.getPreferringClause() != null
-                || delete.getOracleHint() != null) {
+        if (delete.getTable() == null) {
             throw unsupported("Only DELETE FROM table with an optional WHERE is supported");
         }
+        reject(delete.getTables() != null && delete.getTables().size() > 1, "DELETE from multiple tables");
+        reject(present(delete.getUsingList()), "USING");
+        reject(present(delete.getJoins()), "JOIN");
+        reject(delete.getLimit() != null, "LIMIT");
+        reject(present(delete.getOrderByElements()), "ORDER BY");
+        reject(delete.getReturningClause() != null, "RETURNING");
+        reject(delete.getOutputClause() != null, "OUTPUT");
+        reject(present(delete.getWithItemsList()), "WITH");
+        reject(delete.getPreferringClause() != null, "PREFERRING");
+        reject(delete.getOracleHint() != null, "an Oracle hint");
         return new DeleteAst(delete.getTable().getName(),
                 Optional.ofNullable(delete.getWhere()).map(this::expression));
     }
@@ -289,6 +298,14 @@ public final class JSqlParserAdapter implements SqlParser {
                 expression(between.getBetweenExpressionStart()),
                 expression(between.getBetweenExpressionEnd()));
         return between.isNot() ? new NotExpressionAst(range) : range;
+    }
+
+    private void reject(boolean present, String clause) {
+        if (present) throw unsupported(clause + " is not supported");
+    }
+
+    private static boolean present(List<?> values) {
+        return values != null && !values.isEmpty();
     }
 
     private IllegalArgumentException unsupported(String message) {
