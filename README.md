@@ -69,3 +69,17 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
 - DDL
 - Persistence, optimizer
+
+## Dataset
+
+Washington State electric-vehicle registrations, from the Washington State Department of Licensing, under the Open Database License. The file is not in git.
+
+```
+sh scripts/download-wa-ev.sh
+```
+
+```
+mvn -q exec:java -Dexec.args="--csv data/wa-ev.csv"
+```
+
+Row counts and scan timings are in `data/wa-ev.md`.

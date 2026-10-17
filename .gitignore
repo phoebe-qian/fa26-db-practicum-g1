@@ -13,3 +13,6 @@ target/
 # OS
 .DS_Store
 Thumbs.db
+
+# Downloaded calibration data. See data/wa-ev.md.
+data/wa-ev.csv
