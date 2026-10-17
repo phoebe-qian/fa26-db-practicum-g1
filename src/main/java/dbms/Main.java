@@ -2,6 +2,9 @@ package dbms;
 
 import dbms.data.CsvLoader;
 import dbms.data.Database;
+import dbms.data.NullValue;
+import dbms.data.Row;
+import dbms.data.Table;
 import dbms.evaluator.Evaluator;
 import dbms.evaluator.SimpleEvaluator;
 import dbms.parser.JSqlParserAdapter;
@@ -9,14 +12,28 @@ import dbms.parser.SqlParser;
 import dbms.planner.Planner;
 import dbms.planner.SimplePlanner;
 
+import javax.swing.SwingUtilities;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Scanner;
 
 public final class Main {
     private Main() {}
 
     public static void main(String[] args) throws IOException {
+        if (args.length == 0 || "--gui".equalsIgnoreCase(args[0])) {
+            SwingUtilities.invokeLater(() -> {
+                try {
+                    new DbGui().setVisible(true);
+                } catch (IOException e) {
+                    throw new RuntimeException("Unable to initialize database GUI", e);
+                }
+            });
+            return;
+        }
+
         Path csvPath = csvPath(args);
         Database database = new Database();
         database.addTable("data", new CsvLoader().load(csvPath));
@@ -34,12 +51,71 @@ public final class Main {
                 if (sql.equalsIgnoreCase("exit") || sql.equalsIgnoreCase("quit")) break;
                 if (sql.isEmpty()) continue;
                 try {
-                    System.out.println(evaluator.evaluate(planner.plan(parser.parse(sql), database), database));
+                    printResult(evaluator.evaluate(planner.plan(parser.parse(sql), database), database));
                 } catch (RuntimeException e) {
                     System.err.println("Error: " + e.getMessage());
                 }
             }
         }
+    }
+
+    private static void printResult(Table table) {
+        if (table.rows().isEmpty()) {
+            System.out.println(formatGrid(table, List.of()));
+            return;
+        }
+        System.out.println(formatGrid(table, table.rows()));
+    }
+
+    private static String formatGrid(Table table, List<Row> rows) {
+        List<List<String>> data = new ArrayList<>();
+        data.add(table.schema().stream().map(column -> column.name()).toList());
+        for (Row row : rows) {
+            data.add(row.values().stream().map(Main::formatCell).toList());
+        }
+
+        int columnCount = table.schema().size();
+        int[] widths = new int[columnCount];
+        for (int col = 0; col < columnCount; col++) {
+            int maxWidth = table.schema().get(col).name().length();
+            for (List<String> row : data) {
+                maxWidth = Math.max(maxWidth, row.get(col).length());
+            }
+            widths[col] = maxWidth;
+        }
+
+        List<String> lines = new ArrayList<>();
+        String separator = buildSeparator(widths);
+        lines.add(separator);
+        lines.add(formatRow(data.get(0), widths));
+        lines.add(separator);
+        for (int i = 1; i < data.size(); i++) {
+            lines.add(formatRow(data.get(i), widths));
+        }
+        lines.add(separator);
+        return String.join(System.lineSeparator(), lines);
+    }
+
+    private static String buildSeparator(int[] widths) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("+");
+        for (int width : widths) {
+            sb.append("-").append("-".repeat(Math.max(0, width + 2))).append("+");
+        }
+        return sb.toString();
+    }
+
+    private static String formatRow(List<String> values, int[] widths) {
+        List<String> padded = new ArrayList<>();
+        for (int i = 0; i < values.size(); i++) {
+            padded.add(String.format("%-" + widths[i] + "s", values.get(i)));
+        }
+        return "| " + String.join(" | ", padded) + " |";
+    }
+
+    private static String formatCell(Object value) {
+        if (NullValue.isNull(value)) return "NULL";
+        return String.valueOf(value);
     }
 
     private static Path csvPath(String[] args) {
