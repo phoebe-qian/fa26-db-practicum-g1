@@ -93,7 +93,7 @@ public final class SimpleEvaluator implements Evaluator {
         };
         if (!matches) {
             throw new IllegalArgumentException(
-                    "Value " + value + " does not match " + column.type() + " column " + column.name());
+                    "Value '" + value + "' does not match " + column.type() + " column " + column.name());
         }
     }
 
