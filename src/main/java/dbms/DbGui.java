@@ -59,7 +59,7 @@ public final class DbGui extends JFrame {
 
         JPanel input = new JPanel(new BorderLayout(8, 8));
         input.setBorder(BorderFactory.createEmptyBorder(0, 12, 12, 12));
-        input.add(new JLabel("Next statement:"), BorderLayout.NORTH);
+        input.add(new JLabel("Next statements:"), BorderLayout.NORTH);
         input.add(sqlScroll, BorderLayout.CENTER);
 
         JPanel buttonRow = new JPanel(new FlowLayout(FlowLayout.LEFT));
@@ -84,13 +84,26 @@ public final class DbGui extends JFrame {
             appendHistory("Enter a SQL statement first.");
             return;
         }
-        try {
-            Table result = evaluator.evaluate(planner.plan(parser.parse(sql), database), database);
-            appendHistory(sql + System.lineSeparator() + formatGrid(result));
-        } catch (RuntimeException e) {
-            appendHistory(sql + System.lineSeparator() + "Error: " + e.getMessage());
+        StringBuilder remaining = new StringBuilder();
+        boolean failed = false;
+        for (String part : sql.split(";")) {
+            String statement = part.trim();
+            if (statement.isEmpty()) continue;
+            if (failed) {
+                if (!remaining.isEmpty()) remaining.append(System.lineSeparator());
+                remaining.append(statement).append(";");
+                continue;
+            }
+            String shown = statement + ";";
+            try {
+                Table result = evaluator.evaluate(planner.plan(parser.parse(statement), database), database);
+                appendHistory(shown + System.lineSeparator() + formatGrid(result));
+            } catch (RuntimeException e) {
+                appendHistory(shown + System.lineSeparator() + "Error: " + e.getMessage());
+                failed = true;
+            }
         }
-        sqlArea.setText("");
+        sqlArea.setText(remaining.toString());
     }
 
     private void uploadCsv() {
