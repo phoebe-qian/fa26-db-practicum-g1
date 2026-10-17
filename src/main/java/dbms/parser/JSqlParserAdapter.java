@@ -156,8 +156,8 @@ public final class JSqlParserAdapter implements SqlParser {
     private InsertAst insert(Insert insert) {
         if (insert.getTable() == null
             || !(insert.getSelect() instanceof net.sf.jsqlparser.statement.select.Values valuesClause)
-                || insert.isUseSet() || insert.isOnlyDefaultValues() || insert.isModifierIgnore()
-                || insert.isOverwrite() || insert.isUseDuplicate() || insert.getConflictAction() != null
+                || insert.isOnlyDefaultValues() || insert.isModifierIgnore()
+                || insert.isOverwrite() || insert.getConflictAction() != null
                 || insert.getConflictTarget() != null || insert.getReturningClause() != null
                 || insert.getOutputClause() != null || insert.getOracleHint() != null
                 || insert.getPartitions() != null && !insert.getPartitions().isEmpty()
