@@ -46,6 +46,7 @@ public final class SimpleEvaluator implements Evaluator {
                 if (!(row.get(i) instanceof dbms.parser.ast.LiteralAst literal)) {
                     throw new IllegalArgumentException("INSERT values must be literals");
                 }
+                checkType(input.schema().get(columnIndex), literal.value());
                 values.set(columnIndex, literal.value());
             }
             rows.add(new Row(values));
@@ -62,7 +63,9 @@ public final class SimpleEvaluator implements Evaluator {
             List<Object> values = new ArrayList<>(row.values());
             for (AssignmentAst assignment : plan.assignments()) {
                 int columnIndex = input.columnIndex(assignment.columnName());
-                values.set(columnIndex, expressions.evaluate(assignment.value(), row, input));
+                Object value = expressions.evaluate(assignment.value(), row, input);
+                checkType(input.schema().get(columnIndex), value);
+                values.set(columnIndex, value);
             }
             return new Row(values);
         }).toList();
@@ -78,6 +81,20 @@ public final class SimpleEvaluator implements Evaluator {
         Table updated = new Table(input.schema(), rows);
         database.replaceTable(plan.tableName(), updated);
         return updated;
+    }
+
+    /** NULL fits any column. INTEGER takes whole numbers, DOUBLE takes numbers, TEXT takes strings. */
+    private void checkType(Column column, Object value) {
+        if (NullValue.isNull(value)) return;
+        boolean matches = switch (column.type()) {
+            case INTEGER -> value instanceof Long;
+            case DOUBLE -> value instanceof Double || value instanceof Long;
+            case TEXT -> value instanceof String;
+        };
+        if (!matches) {
+            throw new IllegalArgumentException(
+                    "Value '" + value + "' does not match " + column.type() + " column " + column.name());
+        }
     }
 
     private boolean matches(java.util.Optional<ExpressionAst> where, Row row, Table input) {

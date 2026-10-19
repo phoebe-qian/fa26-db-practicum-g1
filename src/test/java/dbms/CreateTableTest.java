@@ -99,6 +99,29 @@ class CreateTableTest {
         assertThrows(NullPointerException.class, () -> new Column("a", null));
     }
 
+    @Test void insertAndUpdateEnforceDeclaredTypes() {
+        Database database = new Database();
+        run(database, "CREATE TABLE people (name TEXT, age INTEGER, score DOUBLE)");
+        run(database, "INSERT INTO people (name, age, score) VALUES ('Ada', 30, 1.5), ('Lin', NULL, 2)");
+        assertEquals(List.of(
+                new Row(List.of("Ada", 30L, 1.5)),
+                new Row(List.of("Lin", NullValue.INSTANCE, 2L))),
+                run(database, "SELECT * FROM people").rows());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> run(database, "INSERT INTO people (name, age) VALUES ('Bea', 'nope')"));
+        assertThrows(IllegalArgumentException.class,
+                () -> run(database, "UPDATE people SET age = 1.5 WHERE name = 'Ada'"));
+        assertEquals(List.of(
+                new Row(List.of("Ada", 30L, 1.5)),
+                new Row(List.of("Lin", NullValue.INSTANCE, 2L))),
+                run(database, "SELECT * FROM people").rows());
+
+        run(database, "UPDATE people SET age = 31 WHERE name = 'Ada'");
+        assertEquals(List.of(new Row(List.of("Ada", 31L))),
+                run(database, "SELECT name, age FROM people WHERE name = 'Ada'").rows());
+    }
+
     @Test void databaseHasTableIsCaseInsensitive() {
         Database database = new Database();
         assertFalse(database.hasTable("data"));
