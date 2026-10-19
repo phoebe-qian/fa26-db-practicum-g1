@@ -1,6 +1,7 @@
 package dbms;
 
 import dbms.data.CsvLoader;
+import dbms.data.CsvExporter;
 import dbms.data.Database;
 import dbms.data.NullValue;
 import dbms.data.Row;
@@ -52,12 +53,44 @@ public final class Main {
                 if (sql.equalsIgnoreCase("exit") || sql.equalsIgnoreCase("quit")) break;
                 if (sql.isEmpty()) continue;
                 try {
+                    if (handleExportCommand(sql, database)) continue;
                     printResult(evaluator.evaluate(planner.plan(parser.parse(sql), database), database));
-                } catch (RuntimeException e) {
+                } catch (IOException | RuntimeException e) {
                     System.err.println("Error: " + e.getMessage());
                 }
             }
         }
+    }
+
+    static boolean handleExportCommand(String command, Database database) throws IOException {
+        if (!command.regionMatches(true, 0, "EXPORT", 0, 6)
+                || (command.length() > 6 && !Character.isWhitespace(command.charAt(6)))) {
+            return false;
+        }
+
+        String arguments = command.substring(6).trim();
+        if (arguments.endsWith(";")) arguments = arguments.substring(0, arguments.length() - 1).trim();
+        int toIndex = arguments.toUpperCase(java.util.Locale.ROOT).indexOf(" TO ");
+        if (toIndex < 0) throw new IllegalArgumentException("Usage: EXPORT <table> TO <csv-path>");
+
+        String tableName = arguments.substring(0, toIndex).trim();
+        String pathText = arguments.substring(toIndex + 4).trim();
+        if (!tableName.matches("[A-Za-z_][A-Za-z0-9_]*") || pathText.isEmpty()) {
+            throw new IllegalArgumentException("Usage: EXPORT <table> TO <csv-path>");
+        }
+        if (pathText.length() >= 2
+                && ((pathText.startsWith("\"") && pathText.endsWith("\""))
+                || (pathText.startsWith("'") && pathText.endsWith("'")))) {
+            pathText = pathText.substring(1, pathText.length() - 1);
+        } else if (pathText.startsWith("\"") || pathText.startsWith("'")
+                || pathText.endsWith("\"") || pathText.endsWith("'")) {
+            throw new IllegalArgumentException("Enclose paths containing spaces in matching quotes");
+        }
+
+        Path csvPath = Path.of(pathText);
+        new CsvExporter().export(database.table(tableName), csvPath);
+        System.out.println("Exported table '" + tableName + "' to " + csvPath + ".");
+        return true;
     }
 
     private static void printResult(Table table) {
