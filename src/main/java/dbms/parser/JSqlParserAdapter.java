@@ -30,6 +30,8 @@ import net.sf.jsqlparser.statement.select.Limit;
 import net.sf.jsqlparser.statement.select.PlainSelect;
 import net.sf.jsqlparser.statement.select.Select;
 import net.sf.jsqlparser.statement.select.SelectItem;
+import net.sf.jsqlparser.statement.select.Join;
+import net.sf.jsqlparser.statement.select.AllTableColumns;
 import net.sf.jsqlparser.statement.update.Update;
 import net.sf.jsqlparser.statement.update.UpdateSet;
 
@@ -86,9 +88,11 @@ public final class JSqlParserAdapter implements SqlParser {
             if (!(plain.getFromItem() instanceof Table table)) {
                 throw unsupported("SELECT must read from one named table");
             }
-            if (plain.getJoins() != null || plain.getGroupBy() != null || plain.getHaving() != null) {
-                throw unsupported("Joins, grouping, and HAVING are not supported");
+            if (plain.getGroupBy() != null || plain.getHaving() != null) {
+                throw unsupported("Grouping and HAVING are not supported");
             }
+            Optional<JoinAst> join = plain.getJoins() == null
+                    ? Optional.empty() : Optional.of(joinOf(table, plain.getJoins()));
             if (explain && (plain.getOrderByElements() != null || plain.getLimit() != null)) {
                 throw unsupported("Only EXPLAIN SELECT without ORDER BY or LIMIT is supported");
             }
@@ -104,6 +108,9 @@ public final class JSqlParserAdapter implements SqlParser {
                     throw unsupported("Select-item aliases are not supported");
                 }
                 Expression expression = item.getExpression();
+                if (join.isPresent() && expression instanceof AllTableColumns) {
+                    throw unsupported("table.* is not supported in joins");
+                }
                 selections.add(expression instanceof AllColumns ? new ColumnAst("*") : expression(expression));
             }
             List<OrderByAst> orderBy = new ArrayList<>();
@@ -115,7 +122,7 @@ public final class JSqlParserAdapter implements SqlParser {
                     ));
                 }
             }
-            SelectAst query = new SelectAst(table.getName(), selections,
+            SelectAst query = new SelectAst(table.getName(), selections, join,
                     Optional.ofNullable(plain.getWhere()).map(this::expression),
                     orderBy,
                     Optional.ofNullable(plain.getLimit()).map(this::limit),
@@ -130,7 +137,10 @@ public final class JSqlParserAdapter implements SqlParser {
         if (expression instanceof ParenthesedExpressionList<?> list && list.size() == 1) {
             return expression(list.get(0));
         }
-        if (expression instanceof Column column) return new ColumnAst(column.getColumnName());
+        if (expression instanceof Column column) {
+            String table = column.getTable() == null ? null : column.getTable().getName();
+            return new ColumnAst(table, column.getColumnName());
+        }
         if (expression instanceof LongValue value) return new LiteralAst(value.getValue());
         if (expression instanceof DoubleValue value) return new LiteralAst(value.getValue());
         if (expression instanceof StringValue value) return new LiteralAst(value.getValue());
@@ -244,6 +254,34 @@ public final class JSqlParserAdapter implements SqlParser {
         } catch (NumberFormatException e) {
             throw unsupported("LIMIT is too large: " + value.getStringValue());
         }
+    }
+
+    /** Accepts exactly one [INNER] JOIN b ON <column> = <column>; everything else is rejected. */
+    private JoinAst joinOf(Table left, List<Join> joins) {
+        if (joins.size() != 1) throw unsupported("Only a single join is supported");
+        Join join = joins.get(0);
+        if (join.isSimple()) throw unsupported("Comma joins are not supported; use JOIN ... ON");
+        boolean plainInner = join.isInnerJoin()
+                && !join.isSemi() && !join.isStraight() && !join.isApply() && !join.isGlobal()
+                && !join.isWindowJoin() && join.getJoinHint() == null;
+        if (!plainInner) throw unsupported("Only [INNER] JOIN ... ON is supported, got: " + join);
+        reject(present(join.getUsingColumns()), "JOIN ... USING");
+        if (!(join.getRightItem() instanceof Table right)) {
+            throw unsupported("JOIN must read from a named table");
+        }
+        reject(left.getAlias() != null || right.getAlias() != null, "Table aliases in joins");
+        reject(left.getName().equalsIgnoreCase(right.getName()), "Self-joins");
+        if (join.getOnExpressions().size() != 1) {
+            throw unsupported("JOIN requires exactly one ON condition");
+        }
+        ExpressionAst condition = expression(join.getOnExpressions().iterator().next());
+        if (!(condition instanceof BinaryExpressionAst equality)
+                || equality.operator() != BinaryOperator.EQUAL
+                || !(equality.left() instanceof ColumnAst)
+                || !(equality.right() instanceof ColumnAst)) {
+            throw unsupported("JOIN ON must be an equality between two columns");
+        }
+        return new JoinAst(right.getName(), condition);
     }
 
     private AstNode createTable(CreateTable create) {

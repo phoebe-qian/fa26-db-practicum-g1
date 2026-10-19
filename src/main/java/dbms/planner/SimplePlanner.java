@@ -3,8 +3,12 @@ package dbms.planner;
 
 import dbms.data.Database;
 import dbms.data.Table;
+import dbms.data.Column;
 import dbms.parser.ast.*;
 import dbms.planner.plan.*;
+
+import java.util.List;
+import java.util.ArrayList;
 
 public final class SimplePlanner implements Planner {
 
@@ -57,6 +61,10 @@ public final class SimplePlanner implements Planner {
         }
 
         Plan plan = new ScanPlan(select.tableName());
+        if (select.join().isPresent()) {
+            JoinAst join = select.join().get();
+            plan = new JoinPlan(plan, new ScanPlan(join.tableName()), join.condition());
+        }
 
         if (select.where().isPresent()) {
             plan = new FilterPlan(
@@ -78,70 +86,58 @@ public final class SimplePlanner implements Planner {
 
 
     private void validateNames(SelectAst select, Database database) {
-        Table table = database.table(select.tableName());
+        Table shape = database.table(select.tableName());
+        String scope = "table \"" + select.tableName() + "\"";
 
-        for (ExpressionAst selection : select.selections()) {
-            validateColumns(
-                    selection,
-                    table,
-                    select.tableName());
+        if (select.join().isPresent()) {
+            JoinAst join = select.join().get();
+            Table right = database.table(join.tableName());
+            List<Column> schema = new ArrayList<>(shape.qualifiedBy(select.tableName()).schema());
+            schema.addAll(right.qualifiedBy(join.tableName()).schema());
+            shape = new Table(schema, List.of());     // schema only: used purely for name lookup
+            scope = "tables \"" + select.tableName() + "\" and \"" + join.tableName() + "\"";
+            validateColumns(join.condition(), shape, scope);
         }
 
-        if (select.where().isPresent()) {
-            validateColumns(
-                    select.where().get(),
-                    table,
-                    select.tableName());
-        }
-
-        for (OrderByAst order : select.orderBy()) {
-            validateColumns(
-                    order.expression(),
-                    table,
-                    select.tableName());
-        }
+        for (ExpressionAst selection : select.selections()) validateColumns(selection, shape, scope);
+        if (select.where().isPresent()) validateColumns(select.where().get(), shape, scope);
+        for (OrderByAst order : select.orderBy()) validateColumns(order.expression(), shape, scope);
     }
 
  
     private void validateColumns(
             ExpressionAst expression,
-            Table table,
-            String tableName) {
+            Table shape,
+            String scope) {
 
         if (expression instanceof ColumnAst column) {
-            if (column.name().equals("*")) {
-                return;
-            }
-
-            boolean known = table.schema().stream()
-                    .anyMatch(c -> c.name().equalsIgnoreCase(
-                            column.name()));
-
-            if (!known) {
-                throw new IllegalArgumentException(
-                        "Column \"" + column.name()
-                        + "\" is not in table \""
-                        + tableName + "\"");
+            if (column.name().equals("*")) return;
+            try {
+                shape.columnIndex(column.table(), column.name());
+            } catch (IllegalArgumentException e) {
+                if (e.getMessage().startsWith("Ambiguous")) throw e;
+                String shown = column.table() == null ? column.name() : column.table() + "." + column.name();
+                throw new IllegalArgumentException("Column \"" + shown + "\" is not in " + scope, e);
             }
 
         } else if (expression instanceof BinaryExpressionAst binary) {
-            validateColumns(binary.left(), table, tableName);
-            validateColumns(binary.right(), table, tableName);
+            validateColumns(binary.left(), shape, scope);
+            validateColumns(binary.right(), shape, scope);
 
         } else if (expression instanceof BooleanExpressionAst bool) {
-            validateColumns(bool.left(), table, tableName);
-            validateColumns(bool.right(), table, tableName);
+            validateColumns(bool.left(), shape, scope);
+            validateColumns(bool.right(), shape, scope);
 
         } else if (expression instanceof NotExpressionAst not) {
-            validateColumns(not.expression(), table, tableName);
+            validateColumns(not.expression(), shape, scope);
 
         } else if (expression instanceof BetweenExpressionAst between) {
-            validateColumns(between.value(), table, tableName);
-            validateColumns(between.low(), table, tableName);
-            validateColumns(between.high(), table, tableName);
+            validateColumns(between.value(), shape, scope);
+            validateColumns(between.low(), shape, scope);
+            validateColumns(between.high(), shape, scope);
 
         } else if (expression instanceof IsNullAst isNull) {
-            validateColumns(isNull.operand(), table, tableName);
+            validateColumns(isNull.operand(), shape, scope);
 
         } else if (!(expression instanceof LiteralAst)) {
             throw new IllegalArgumentException(

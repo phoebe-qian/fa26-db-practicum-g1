@@ -61,6 +61,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - ORDER BY with multiple sort keys and ASC/DESC
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong
+- Inner equi-join of two named tables: `SELECT ... FROM a JOIN b ON a.x = b.y` (other joins are rejected)
 
 ### To-be supported
 
@@ -69,7 +70,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 ### Out of scope for now
 
-- Joins, subqueries, GROUP BY/aggregates, windows
+- Subqueries, GROUP BY/aggregates, windows
 - UNION, arithmetic, LIKE/IN
 - DDL other than CREATE TABLE
 - CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
