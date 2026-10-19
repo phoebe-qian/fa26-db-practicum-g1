@@ -23,10 +23,11 @@ public final class Main {
     private Main() {}
 
     public static void main(String[] args) throws IOException {
-        if (args.length == 0 || "--gui".equalsIgnoreCase(args[0])) {
+        Launch launch = launch(args);
+        if (launch.gui()) {
             SwingUtilities.invokeLater(() -> {
                 try {
-                    new DbGui().setVisible(true);
+                    new DbGui(launch.csv()).setVisible(true);
                 } catch (IOException e) {
                     throw new RuntimeException("Unable to initialize database GUI", e);
                 }
@@ -34,7 +35,7 @@ public final class Main {
             return;
         }
 
-        Path csvPath = csvPath(args);
+        Path csvPath = launch.csv();
         Database database = new Database();
         database.addTable("data", new CsvLoader().load(csvPath));
 
@@ -100,7 +101,7 @@ public final class Main {
         StringBuilder sb = new StringBuilder();
         sb.append("+");
         for (int width : widths) {
-            sb.append("-").append("-".repeat(Math.max(0, width + 2))).append("+");
+            sb.append("-").append("-".repeat(Math.max(0, width + 1))).append("+");
         }
         return sb.toString();
     }
@@ -118,10 +119,26 @@ public final class Main {
         return String.valueOf(value);
     }
 
-    private static Path csvPath(String[] args) {
+    private record Launch(boolean gui, Path csv) {}
+
+    /** Requires {@code --csv <path>}. {@code --gui} opens the window instead of the terminal. */
+    private static Launch launch(String[] args) {
+        boolean gui = false;
+        Path csv = null;
         for (int i = 0; i < args.length; i++) {
-            if ("--csv".equals(args[i]) && i + 1 < args.length) return Path.of(args[i + 1]);
+            if ("--gui".equalsIgnoreCase(args[i])) {
+                gui = true;
+            } else if ("--csv".equals(args[i]) && i + 1 < args.length) {
+                csv = Path.of(args[++i]);
+            } else {
+                throw usage();
+            }
         }
-        throw new IllegalArgumentException("Usage: java ... Main --csv <path>");
+        if (csv == null) throw usage();
+        return new Launch(gui, csv);
+    }
+
+    private static IllegalArgumentException usage() {
+        return new IllegalArgumentException("Usage: java ... Main --csv <path> [--gui]");
     }
 }
