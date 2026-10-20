@@ -6,6 +6,14 @@ import dbms.parser.ast.ColumnAst;
 import dbms.parser.ast.ExpressionAst;
 import dbms.planner.plan.*;
 import dbms.parser.ast.OrderByAst;
+import dbms.parser.ast.AggregateAst;
+import dbms.parser.ast.AggregateFunction;
+import dbms.parser.ast.LiteralAst;
+
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -20,6 +28,7 @@ public final class SimpleEvaluator implements Evaluator {
         }
         if (plan instanceof ScanPlan scan) return database.table(scan.tableName());
         if (plan instanceof FilterPlan filter) return filter(filter, database);
+        if (plan instanceof GroupByPlan groupBy) return groupBy(groupBy, database);
         if (plan instanceof SortPlan sort) return sort(sort, database);
         if (plan instanceof ProjectPlan project) return project(project, database);
         if (plan instanceof DistinctPlan distinct) return distinct(distinct, database);
@@ -121,6 +130,112 @@ public final class SimpleEvaluator implements Evaluator {
         return new Table(input.schema(), rows);
     }
 
+    private Table groupBy(GroupByPlan plan, Database database) {
+        Table input = evaluate(plan.input(), database);
+        Map<List<Object>, List<Row>> groups = new LinkedHashMap<>();
+
+        for (Row row : input.rows()) {
+            List<Object> key = plan.groupBy().stream()
+                    .map(expression -> expressions.evaluate(expression, row, input)).toList();
+            groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(row);
+        }
+
+        // An aggregate query without GROUP BY still returns one row when the input is empty.
+        if (plan.groupBy().isEmpty() && groups.isEmpty()) {
+            groups.put(List.of(), new ArrayList<>());
+        }
+
+        List<Column> schema = new ArrayList<>();
+        for (ExpressionAst expression : plan.groupBy()) {
+            ColumnAst column = (ColumnAst) expression;
+            Column sourceColumn = input.schema().get(input.columnIndex(column.name()));
+            schema.add(new Column(column.name(), sourceColumn.type()));
+        }
+        for (AggregateAst aggregate : plan.aggregates()) {
+            schema.add(new Column(aggregate.columnName()));
+        }
+
+        List<Row> rows = new ArrayList<>();
+        for (Map.Entry<List<Object>, List<Row>> group : groups.entrySet()) {
+            List<Object> values = new ArrayList<>(group.getKey());
+            for (AggregateAst aggregate : plan.aggregates()) {
+                values.add(aggregate(aggregate, group.getValue(), input));
+            }
+            rows.add(new Row(values));
+        }
+
+        return new Table(schema, rows);
+    }
+
+    private Object aggregate(AggregateAst aggregate, List<Row> rows, Table input) {
+        if (aggregate.function() == AggregateFunction.COUNT
+                && aggregate.argument() instanceof ColumnAst column && column.name().equals("*")) {
+            return (long) rows.size();
+        }
+
+        List<Object> values = new ArrayList<>();
+        for (Row row : rows) {
+            Object value = expressions.evaluate(aggregate.argument(), row, input);
+            if (!NullValue.isNull(value)) values.add(value);
+        }
+
+        return switch (aggregate.function()) {
+            case COUNT -> (long) values.size();
+            case SUM -> sum(values);
+            case AVG -> average(values);
+            case MIN -> extreme(values, true);
+            case MAX -> extreme(values, false);
+        };
+    }
+
+    private Object sum(List<Object> values) {
+        if (values.isEmpty()) return NullValue.INSTANCE;
+
+        BigDecimal total = BigDecimal.ZERO;
+        for (Object value : values) {
+            if (!(value instanceof Number number)) {
+                throw new IllegalArgumentException("SUM requires numeric values");
+            }
+            total = total.add(new BigDecimal(number.toString()));
+        }
+
+        try {
+            return total.longValueExact();
+        } catch (ArithmeticException e) {
+            if (total.stripTrailingZeros().scale() <= 0) return total;
+            return total.doubleValue();
+        }
+    }
+
+    private Object average(List<Object> values) {
+        if (values.isEmpty()) return NullValue.INSTANCE;
+
+        BigDecimal total = BigDecimal.ZERO;
+        for (Object value : values) {
+            if (!(value instanceof Number number)) {
+                throw new IllegalArgumentException("AVG requires numeric values");
+            }
+            total = total.add(new BigDecimal(number.toString()));
+        }
+
+        return total.divide(BigDecimal.valueOf(values.size()), MathContext.DECIMAL64).doubleValue();
+    }
+
+    private Object extreme(List<Object> values, boolean minimum) {
+        if (values.isEmpty()) return NullValue.INSTANCE;
+
+        Object result = values.get(0);
+        for (int i = 1; i < values.size(); i++) {
+            Object value = values.get(i);
+            int comparison = expressions.compare(value, result);
+            if ((minimum && comparison < 0) || (!minimum && comparison > 0)) {
+                result = value;
+            }
+        }
+
+        return result;
+    }
+
     private Table sort(SortPlan plan, Database database) {
         Table input = evaluate(plan.input(), database);
         List<Row> rows = new ArrayList<>(input.rows());
@@ -177,11 +292,16 @@ public final class SimpleEvaluator implements Evaluator {
         List<Row> rows = input.rows().stream().limit(plan.count()).toList();
         return new Table(input.schema(), rows);
     }
+
     private Column projectedColumn(ExpressionAst expression, Table input) {
         if (expression instanceof ColumnAst column) {
-            return new Column(column.name(), input.schema().get(input.columnIndex(column.name())).type());
+            Column sourceColumn = input.schema().get(input.columnIndex(column.name()));
+            return new Column(column.name(), sourceColumn.type());
         }
-        throw new UnsupportedOperationException("Only column projection is supported");
+        if (expression instanceof AggregateAst aggregate) return new Column(aggregate.displayName());
+        if (expression instanceof LiteralAst literal) return new Column(String.valueOf(literal.value()));
+
+        throw new UnsupportedOperationException("Only columns, literals, and aggregate functions can be projected");
     }
 
     private Table createTable(CreateTablePlan plan, Database database) {

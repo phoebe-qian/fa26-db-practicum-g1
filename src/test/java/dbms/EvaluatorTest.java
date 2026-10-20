@@ -237,4 +237,30 @@ class EvaluatorTest {
                 new Row(List.of("Ada")),
                 new Row(List.of("Cy")));
     }
+
+    @Test void groupsAndAggregatesRowsThenHavingDropsAGroup() {
+        Table table = new Table(List.of(new Column("city"), new Column("age")), List.of(
+                new Row(List.of("Boston", 20L)),
+                new Row(List.of("Boston", 40L)),
+                new Row(List.of("Boston", NullValue.INSTANCE)),
+                new Row(List.of("NYC", 20L)),
+                new Row(List.of("NYC", 30L)),
+                new Row(List.of("Seattle", 50L))));
+
+        Table result = run(table,
+                "SELECT city, COUNT(*), COUNT(age), SUM(age), AVG(age), MIN(age), MAX(age) "
+                        + "FROM data GROUP BY city HAVING AVG(age) > 25 ORDER BY city");
+
+        assertEquals(List.of(
+                new Row(List.of("Boston", 3L, 2L, 60L, 30.0, 20L, 40L)),
+                new Row(List.of("Seattle", 1L, 1L, 50L, 50.0, 50L, 50L))
+        ), result.rows());
+    }
+
+    @Test void globalAggregateReturnsOneRowForEmptyInput() {
+        Table empty = new Table(List.of(new Column("age")), List.of());
+
+        assertEquals(List.of(new Row(List.of(0L))),
+                run(empty, "SELECT COUNT(*) FROM data").rows());
+    }
 }

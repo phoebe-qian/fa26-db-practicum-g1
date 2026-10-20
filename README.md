@@ -59,6 +59,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - EXPLAIN SELECT returns the plan without executing the query
 - INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
 - ORDER BY with multiple sort keys and ASC/DESC
+- GROUP BY with COUNT, SUM, AVG, MIN, and MAX; HAVING filters groups
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong
 
@@ -69,7 +70,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 ### Out of scope for now
 
-- Joins, subqueries, GROUP BY/aggregates, windows
+- Joins, subqueries, grouping sets/ROLLUP, windows
 - UNION, arithmetic, LIKE/IN
 - DDL other than CREATE TABLE
 - CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
