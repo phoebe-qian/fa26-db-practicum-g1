@@ -147,7 +147,9 @@ public final class SimpleEvaluator implements Evaluator {
 
         List<Column> schema = new ArrayList<>();
         for (ExpressionAst expression : plan.groupBy()) {
-            schema.add(new Column(((ColumnAst) expression).name()));
+            ColumnAst column = (ColumnAst) expression;
+            Column sourceColumn = input.schema().get(input.columnIndex(column.name()));
+            schema.add(new Column(column.name(), sourceColumn.type()));
         }
         for (AggregateAst aggregate : plan.aggregates()) {
             schema.add(new Column(aggregate.columnName()));
@@ -292,7 +294,10 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Column projectedColumn(ExpressionAst expression, Table input) {
-        if (expression instanceof ColumnAst column) return new Column(column.name());
+        if (expression instanceof ColumnAst column) {
+            Column sourceColumn = input.schema().get(input.columnIndex(column.name()));
+            return new Column(column.name(), sourceColumn.type());
+        }
         if (expression instanceof AggregateAst aggregate) return new Column(aggregate.displayName());
         if (expression instanceof LiteralAst literal) return new Column(String.valueOf(literal.value()));
 

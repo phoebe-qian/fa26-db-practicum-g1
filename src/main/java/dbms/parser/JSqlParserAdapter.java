@@ -320,6 +320,9 @@ public final class JSqlParserAdapter implements SqlParser {
         if (expression instanceof NotExpressionAst not) {
             return containsAggregate(not.expression());
         }
+        if (expression instanceof IsNullAst isNull) {
+            return containsAggregate(isNull.operand());
+        }
         if (expression instanceof BetweenExpressionAst between) {
             return containsAggregate(between.value()) || containsAggregate(between.low())
                     || containsAggregate(between.high());

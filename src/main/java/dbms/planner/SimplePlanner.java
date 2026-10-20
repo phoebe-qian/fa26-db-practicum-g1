@@ -127,6 +127,7 @@ public final class SimplePlanner implements Planner {
             return containsAggregate(bool.left()) || containsAggregate(bool.right());
         }
         if (expression instanceof NotExpressionAst not) return containsAggregate(not.expression());
+        if (expression instanceof IsNullAst isNull) return containsAggregate(isNull.operand());
         if (expression instanceof BetweenExpressionAst between) {
             return containsAggregate(between.value()) || containsAggregate(between.low())
                     || containsAggregate(between.high());
@@ -145,6 +146,8 @@ public final class SimplePlanner implements Planner {
             collectAggregates(bool.right(), aggregates);
         } else if (expression instanceof NotExpressionAst not) {
             collectAggregates(not.expression(), aggregates);
+        } else if (expression instanceof IsNullAst isNull) {
+            collectAggregates(isNull.operand(), aggregates);
         } else if (expression instanceof BetweenExpressionAst between) {
             collectAggregates(between.value(), aggregates);
             collectAggregates(between.low(), aggregates);
@@ -168,6 +171,8 @@ public final class SimplePlanner implements Planner {
             validateGroupedExpression(bool.right(), groupColumns);
         } else if (expression instanceof NotExpressionAst not) {
             validateGroupedExpression(not.expression(), groupColumns);
+        } else if (expression instanceof IsNullAst isNull) {
+            validateGroupedExpression(isNull.operand(), groupColumns);
         } else if (expression instanceof BetweenExpressionAst between) {
             validateGroupedExpression(between.value(), groupColumns);
             validateGroupedExpression(between.low(), groupColumns);
