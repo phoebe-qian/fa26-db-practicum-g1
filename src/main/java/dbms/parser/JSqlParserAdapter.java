@@ -18,6 +18,8 @@ import net.sf.jsqlparser.expression.Function;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
+import net.sf.jsqlparser.statement.Commit;
+import net.sf.jsqlparser.statement.RollbackStatement;
 import net.sf.jsqlparser.statement.Statement;
 import net.sf.jsqlparser.statement.create.table.ColDataType;
 import net.sf.jsqlparser.statement.create.table.ColumnDefinition;
@@ -52,8 +54,12 @@ public final class JSqlParserAdapter implements SqlParser {
             MinorThanEquals.class, BinaryOperator.LESS_THAN_OR_EQUAL);
 
     @Override public AstNode parse(String sql) {
+        // JSqlParser cannot parse BEGIN, so a plain BEGIN is matched before parsing.
+        if (sql.strip().matches("(?i)BEGIN\\s*;?")) return new TransactionAst(TransactionCommand.BEGIN);
         try {
             Statement statement = CCJSqlParserUtil.parse(sql);
+            if (statement instanceof Commit) return new TransactionAst(TransactionCommand.COMMIT);
+            if (statement instanceof RollbackStatement rollback) return rollback(rollback);
             if (statement instanceof CreateTable create) return createTable(create);
 
           
@@ -254,6 +260,14 @@ public final class JSqlParserAdapter implements SqlParser {
         reject(delete.getOracleHint() != null, "an Oracle hint");
         return new DeleteAst(delete.getTable().getName(),
                 Optional.ofNullable(delete.getWhere()).map(this::expression));
+    }
+
+    /** Accepts only a plain {@code ROLLBACK}; the other forms JSqlParser reads as a rollback are rejected. */
+    private TransactionAst rollback(RollbackStatement rollback) {
+        reject(rollback.isUsingWorkKeyword(), "ROLLBACK WORK");
+        reject(rollback.getSavepointName() != null, "ROLLBACK TO SAVEPOINT");
+        reject(rollback.getForceDistributedTransactionIdentifier() != null, "ROLLBACK FORCE");
+        return new TransactionAst(TransactionCommand.ROLLBACK);
     }
 
     /** Returns the row count of a plain {@code LIMIT n}; rejects offsets, non-literals, and values beyond a long. */
