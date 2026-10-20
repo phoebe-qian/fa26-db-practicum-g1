@@ -1,6 +1,7 @@
 package dbms.evaluator;
 
 import dbms.data.*;
+import dbms.parser.ast.AssignmentAst;
 import dbms.parser.ast.ColumnAst;
 import dbms.parser.ast.ExpressionAst;
 import dbms.planner.plan.*;
@@ -14,20 +15,105 @@ import java.math.MathContext;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.ArrayList;
-
+import java.util.Collections;
 import java.util.List;
 
 public final class SimpleEvaluator implements Evaluator {
     private final ExpressionEvaluator expressions = new ExpressionEvaluator();
 
     @Override public Table evaluate(Plan plan, Database database) {
+        if (plan instanceof ExplainPlan explain) {
+            return new Table(List.of(new Column("plan", ColumnType.TEXT)),
+                    List.of(new Row(List.of(explain.input().toString()))));
+        }
         if (plan instanceof ScanPlan scan) return database.table(scan.tableName());
         if (plan instanceof FilterPlan filter) return filter(filter, database);
         if (plan instanceof GroupByPlan groupBy) return groupBy(groupBy, database);
         if (plan instanceof SortPlan sort) return sort(sort, database);
         if (plan instanceof ProjectPlan project) return project(project, database);
         if (plan instanceof DistinctPlan distinct) return distinct(distinct, database);
+        if (plan instanceof LimitPlan limit) return limit(limit, database);
+        if (plan instanceof CreateTablePlan create) return createTable(create, database);
+        if (plan instanceof InsertPlan insert) return insert(insert, database);
+        if (plan instanceof UpdatePlan update) return update(update, database);
+        if (plan instanceof DeletePlan delete) return delete(delete, database);
         throw new UnsupportedOperationException("Unsupported plan: " + plan);
+    }
+
+    private Table insert(InsertPlan plan, Database database) {
+        Table input = database.table(plan.tableName());
+        List<String> columns = plan.columns().isEmpty()
+                ? input.schema().stream().map(Column::name).toList() : plan.columns();
+        List<Row> rows = new ArrayList<>(input.rows());
+        for (List<ExpressionAst> row : plan.rows()) {
+            if (columns.size() != row.size()) {
+                throw new IllegalArgumentException("INSERT column and value counts do not match");
+            }
+            List<Object> values = new ArrayList<>(Collections.nCopies(input.schema().size(), NullValue.INSTANCE));
+            for (int i = 0; i < columns.size(); i++) {
+                int columnIndex = input.columnIndex(columns.get(i));
+                if (!(row.get(i) instanceof dbms.parser.ast.LiteralAst literal)) {
+                    throw new IllegalArgumentException("INSERT values must be literals");
+                }
+                checkType(input.schema().get(columnIndex), literal.value());
+                values.set(columnIndex, literal.value());
+            }
+            rows.add(new Row(values));
+        }
+        Table updated = new Table(input.schema(), rows);
+        database.replaceTable(plan.tableName(), updated);
+        return updated;
+    }
+
+    private Table update(UpdatePlan plan, Database database) {
+        Table input = database.table(plan.tableName());
+        List<Row> rows = input.rows().stream().map(row -> {
+            if (!matches(plan.where(), row, input)) return row;
+            List<Object> values = new ArrayList<>(row.values());
+            for (AssignmentAst assignment : plan.assignments()) {
+                int columnIndex = input.columnIndex(assignment.columnName());
+                Object value = expressions.evaluate(assignment.value(), row, input);
+                checkType(input.schema().get(columnIndex), value);
+                values.set(columnIndex, value);
+            }
+            return new Row(values);
+        }).toList();
+        Table updated = new Table(input.schema(), rows);
+        database.replaceTable(plan.tableName(), updated);
+        return updated;
+    }
+
+    private Table delete(DeletePlan plan, Database database) {
+        Table input = database.table(plan.tableName());
+        List<Row> rows = input.rows().stream()
+                .filter(row -> !matches(plan.where(), row, input)).toList();
+        Table updated = new Table(input.schema(), rows);
+        database.replaceTable(plan.tableName(), updated);
+        return updated;
+    }
+
+    /** NULL fits any column. INTEGER takes whole numbers, DOUBLE takes numbers, TEXT takes strings. */
+    private void checkType(Column column, Object value) {
+        if (NullValue.isNull(value)) return;
+        boolean matches = switch (column.type()) {
+            case INTEGER -> value instanceof Long;
+            case DOUBLE -> value instanceof Double || value instanceof Long;
+            case TEXT -> value instanceof String;
+        };
+        if (!matches) {
+            throw new IllegalArgumentException(
+                    "Value '" + value + "' does not match " + column.type() + " column " + column.name());
+        }
+    }
+
+    private boolean matches(java.util.Optional<ExpressionAst> where, Row row, Table input) {
+        if (where.isEmpty()) return true;
+        Object value = expressions.evaluate(where.get(), row, input);
+        if (NullValue.isNull(value)) return false;
+        if (!(value instanceof Boolean result)) {
+            throw new IllegalArgumentException("WHERE expression must evaluate to boolean");
+        }
+        return result;
     }
 
     private Table filter(FilterPlan plan, Database database) {
@@ -183,7 +269,7 @@ public final class SimpleEvaluator implements Evaluator {
         if (plan.expressions().size() == 1 && plan.expressions().get(0) instanceof ColumnAst column
                 && column.name().equals("*")) return input;
 
-        List<Column> schema = plan.expressions().stream().map(this::projectedColumn).toList();
+        List<Column> schema = plan.expressions().stream().map(e -> projectedColumn(e, input)).toList();
         List<Row> rows = input.rows().stream().map(row -> {
             List<Object> values = plan.expressions().stream()
                     .map(expression -> expressions.evaluate(expression, row, input)).toList();
@@ -198,11 +284,29 @@ public final class SimpleEvaluator implements Evaluator {
         return new Table(input.schema(), rows);
     }
 
-    private Column projectedColumn(ExpressionAst expression) {
+    /** Keeps the first {@code count} rows of the input, in input order. */
+    private Table limit(LimitPlan plan, Database database) {
+        Table input = evaluate(plan.input(), database);
+        List<Row> rows = input.rows().stream().limit(plan.count()).toList();
+        return new Table(input.schema(), rows);
+    }
+
+    private Column projectedColumn(ExpressionAst expression, Table input) {
         if (expression instanceof ColumnAst column) return new Column(column.name());
         if (expression instanceof AggregateAst aggregate) return new Column(aggregate.displayName());
         if (expression instanceof LiteralAst literal) return new Column(String.valueOf(literal.value()));
 
         throw new UnsupportedOperationException("Only columns, literals, and aggregate functions can be projected");
+    }
+
+    private Table createTable(CreateTablePlan plan, Database database) {
+        if (database.hasTable(plan.tableName())) {
+            throw new IllegalArgumentException("Table already exists: " + plan.tableName());
+        }
+        List<Column> schema = plan.columns().stream()
+                .map(column -> new Column(column.name(), column.type())).toList();
+        Table table = new Table(schema, List.of());
+        database.addTable(plan.tableName(), table);
+        return table;
     }
 }

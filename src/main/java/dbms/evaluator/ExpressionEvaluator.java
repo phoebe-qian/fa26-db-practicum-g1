@@ -15,6 +15,10 @@ public final class ExpressionEvaluator {
         if (expression instanceof LiteralAst literal) return literal.value();
         if (expression instanceof AggregateAst aggregate) {
             return row.valueAt(input.columnIndex(aggregate.columnName()));
+        if (expression instanceof IsNullAst isNull) {
+            //Unlike comparisons, IS [NOT] NULL never yeiles "unknown" (NullValue) but always true or false.
+            boolean isNullValue = NullValue.isNull(evaluate(isNull.operand(), row, input));
+            return isNull.negated() ? !isNullValue : isNullValue;
         }
         if (expression instanceof BinaryExpressionAst binary) {
             Object left = evaluate(binary.left(), row, input);

@@ -8,8 +8,16 @@ CS 4321 Group 1 database practicum.
 mvn test
 ```
 
+Terminal:
+
 ```
 mvn -q exec:java -Dexec.args="--csv data/sample.csv"
+```
+
+Window:
+
+```
+mvn -q exec:java -Dexec.args="--gui --csv data/sample.csv"
 ```
 
 ## Issues, branches, and PRs
@@ -40,11 +48,16 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 ### Currently supported
 
 - Load one CSV as table data
+- CREATE TABLE name (col type, ...) registers a new empty table that can be queried; types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, TEXT/VARCHAR, and INSERT and UPDATE reject a value that does not match the column type
 - SELECT columns or *
 - SELECT DISTINCT columns or *
 - FROM one table
 - WHERE with a single comparison (= != > >= < <=); NULL makes the comparison unknown and the row is dropped
 - Boolean WHERE (AND/OR/NOT, BETWEEN); NULL is unknown
+- Unknown table and column names error before the query runs, on empty and non-empty tables
+- LIMIT n (first n rows)
+- EXPLAIN SELECT returns the plan without executing the query
+- INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
 - ORDER BY with multiple sort keys and ASC/DESC
 - GROUP BY with COUNT, SUM, AVG, MIN, and MAX; HAVING filters groups
 - Line-oriented REPL
@@ -52,11 +65,13 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 ### To-be supported
 
-- LIMIT/OFFSET
+- EXPLAIN with cost estimates (after Planner cost estimates #27)
+- OFFSET
 
 ### Out of scope for now
 
 - Joins, subqueries, grouping sets/ROLLUP, windows
 - UNION, arithmetic, LIKE/IN
-- INSERT/UPDATE/DELETE, DDL
-- Persistence, optimizer
+- DDL other than CREATE TABLE
+- CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
+- Persistence

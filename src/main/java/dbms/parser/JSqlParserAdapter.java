@@ -1,12 +1,15 @@
 package dbms.parser;
 
 import dbms.parser.ast.*;
+import dbms.data.ColumnType;
 import net.sf.jsqlparser.JSQLParserException;
 import net.sf.jsqlparser.expression.BinaryExpression;
+import net.sf.jsqlparser.expression.BooleanValue;
 import net.sf.jsqlparser.expression.DoubleValue;
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.LongValue;
 import net.sf.jsqlparser.expression.NotExpression;
+import net.sf.jsqlparser.expression.NullValue;
 import net.sf.jsqlparser.expression.StringValue;
 import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
 import net.sf.jsqlparser.expression.operators.conditional.OrExpression;
@@ -16,14 +19,24 @@ import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
 import net.sf.jsqlparser.statement.Statement;
+import net.sf.jsqlparser.statement.create.table.ColDataType;
+import net.sf.jsqlparser.statement.create.table.ColumnDefinition;
+import net.sf.jsqlparser.statement.create.table.CreateTable;
+import net.sf.jsqlparser.statement.ExplainStatement;
+import net.sf.jsqlparser.statement.delete.Delete;
+import net.sf.jsqlparser.statement.insert.Insert;
 import net.sf.jsqlparser.statement.select.AllColumns;
 import net.sf.jsqlparser.statement.select.OrderByElement;
 import net.sf.jsqlparser.statement.select.Limit;
 import net.sf.jsqlparser.statement.select.PlainSelect;
 import net.sf.jsqlparser.statement.select.Select;
 import net.sf.jsqlparser.statement.select.SelectItem;
+import net.sf.jsqlparser.statement.update.Update;
+import net.sf.jsqlparser.statement.update.UpdateSet;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -41,8 +54,30 @@ public final class JSqlParserAdapter implements SqlParser {
     @Override public AstNode parse(String sql) {
         try {
             Statement statement = CCJSqlParserUtil.parse(sql);
+            if (statement instanceof CreateTable create) return createTable(create);
+
+          
+            boolean explain = statement instanceof ExplainStatement;
+
+            if (statement instanceof ExplainStatement explanation) {
+                if (explanation.getStatement() == null
+                        || (explanation.getOptions() != null
+                            && !explanation.getOptions().isEmpty())) {
+                    throw unsupported("Only EXPLAIN SELECT without options is supported");
+                }
+
+                statement = explanation.getStatement();
+
+                if (!(statement instanceof Select)) {
+                    throw unsupported("Only EXPLAIN SELECT is supported");
+                }
+            }
+
+            if (statement instanceof Insert insert) return insert(insert);
+            if (statement instanceof Update update) return update(update);
+            if (statement instanceof Delete delete) return delete(delete);
             if (!(statement instanceof Select select)) {
-                throw unsupported("Only simple SELECT statements are supported");
+                throw unsupported("Unsupported statement: " + statement.getClass().getSimpleName());
             }
             PlainSelect plain;
             try {
@@ -60,6 +95,9 @@ public final class JSqlParserAdapter implements SqlParser {
                     || (plain.getGroupBy().getGroupingSets() != null
                     && !plain.getGroupBy().getGroupingSets().isEmpty()))) {
                 throw unsupported("GROUPING SETS and ROLLUP are not supported");
+            }
+            if (explain && (plain.getOrderByElements() != null || plain.getLimit() != null)) {
+                throw unsupported("Only EXPLAIN SELECT without ORDER BY or LIMIT is supported");
             }
             if (plain.getDistinct() != null && plain.getDistinct().getOnSelectItems() != null) {
                 throw unsupported("DISTINCT ON is not supported");
@@ -102,10 +140,11 @@ public final class JSqlParserAdapter implements SqlParser {
                 }
             }
             Optional<ExpressionAst> having = Optional.ofNullable(plain.getHaving()).map(this::expression);
-            return new SelectAst(table.getName(), selections,
+            SelectAst query = new SelectAst(table.getName(), selections,
                     where, orderBy,
                     Optional.ofNullable(plain.getLimit()).map(this::limit),
                     plain.getDistinct() != null, groupBy, having);
+            return explain ? new ExplainAst(query) : query;
         } catch (JSQLParserException e) {
             throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
         }
@@ -120,13 +159,101 @@ public final class JSqlParserAdapter implements SqlParser {
         if (expression instanceof DoubleValue value) return new LiteralAst(value.getValue());
         if (expression instanceof StringValue value) return new LiteralAst(value.getValue());
         if (expression instanceof Function function) return aggregate(function);
+        if (expression instanceof BooleanValue value) return new LiteralAst(value.getValue());
+        if (expression instanceof NullValue) return new LiteralAst(dbms.data.NullValue.INSTANCE);
         if (expression instanceof NotExpression not) return new NotExpressionAst(expression(not.getExpression()));
         if (expression instanceof Between between) return between(between);
         BinaryOperator comparison = COMPARISONS.get(expression.getClass());
         if (comparison != null) return binary((BinaryExpression) expression, comparison);
         if (expression instanceof AndExpression and) return booleanExpression(and, BooleanOperator.AND);
         if (expression instanceof OrExpression or) return booleanExpression(or, BooleanOperator.OR);
+        if (expression instanceof IsNullExpression isNull) return new IsNullAst(expression(isNull.getLeftExpression()), isNull.isNot());
         throw unsupported("Unsupported expression: " + expression);
+    }
+
+    private InsertAst insert(Insert insert) {
+        if (insert.getTable() == null
+                || !(insert.getSelect() instanceof net.sf.jsqlparser.statement.select.Values valuesClause)) {
+            throw unsupported("Only INSERT INTO ... VALUES is supported");
+        }
+        reject(insert.isOnlyDefaultValues(), "DEFAULT VALUES");
+        reject(insert.isModifierIgnore(), "INSERT IGNORE");
+        reject(insert.isOverwrite(), "INSERT OVERWRITE");
+        reject(insert.getConflictAction() != null || insert.getConflictTarget() != null, "ON CONFLICT");
+        reject(insert.getReturningClause() != null, "RETURNING");
+        reject(insert.getOutputClause() != null, "OUTPUT");
+        reject(insert.getOracleHint() != null, "an Oracle hint");
+        reject(present(insert.getPartitions()), "PARTITION");
+        reject(present(insert.getWithItemsList()), "WITH");
+        reject(present(insert.getDuplicateUpdateSets()), "ON DUPLICATE KEY UPDATE");
+        reject(present(insert.getSetUpdateSets()), "INSERT SET");
+        List<?> parsedValues = valuesClause.getExpressions();
+        List<List<?>> parsedRows = new ArrayList<>();
+        if (parsedValues.stream().allMatch(ParenthesedExpressionList.class::isInstance)) {
+            for (Object parsedValue : parsedValues) {
+                parsedRows.add((ParenthesedExpressionList<?>) parsedValue);
+            }
+        } else {
+            parsedRows.add(parsedValues);
+        }
+        if (parsedRows.isEmpty()) throw unsupported("INSERT requires at least one VALUES row");
+        List<List<ExpressionAst>> rows = parsedRows.stream().map(parsedRow -> parsedRow.stream().map(value -> {
+            if (!(value instanceof Expression sqlExpression)) {
+                throw unsupported("Unsupported INSERT value: " + value);
+            }
+            ExpressionAst parsed = expression(sqlExpression);
+            if (!(parsed instanceof LiteralAst)) throw unsupported("INSERT values must be literals");
+            return parsed;
+        }).toList()).toList();
+        List<String> columns = insert.getColumns() == null ? List.of()
+                : insert.getColumns().stream().map(net.sf.jsqlparser.schema.Column::getColumnName).toList();
+        return new InsertAst(insert.getTable().getName(), columns, rows);
+    }
+
+    private UpdateAst update(Update update) {
+        if (update.getTable() == null) {
+            throw unsupported("Only UPDATE table SET assignments with an optional WHERE is supported");
+        }
+        reject(update.getFromItem() != null, "UPDATE FROM");
+        reject(present(update.getJoins()) || present(update.getStartJoins()), "JOIN");
+        reject(update.getLimit() != null, "LIMIT");
+        reject(present(update.getOrderByElements()), "ORDER BY");
+        reject(update.getReturningClause() != null, "RETURNING");
+        reject(update.getOutputClause() != null, "OUTPUT");
+        reject(present(update.getWithItemsList()), "WITH");
+        reject(update.getPreferringClause() != null, "PREFERRING");
+        reject(update.getOracleHint() != null, "an Oracle hint");
+        List<AssignmentAst> assignments = new ArrayList<>();
+        for (UpdateSet set : update.getUpdateSets()) {
+            if (set.getColumns().size() != set.getValues().size()) {
+                throw unsupported("UPDATE assignment counts do not match");
+            }
+            for (int i = 0; i < set.getColumns().size(); i++) {
+                assignments.add(new AssignmentAst(set.getColumn(i).getColumnName(),
+                        expression(set.getValue(i))));
+            }
+        }
+        if (assignments.isEmpty()) throw unsupported("UPDATE requires at least one assignment");
+        return new UpdateAst(update.getTable().getName(), assignments,
+                Optional.ofNullable(update.getWhere()).map(this::expression));
+    }
+
+    private DeleteAst delete(Delete delete) {
+        if (delete.getTable() == null) {
+            throw unsupported("Only DELETE FROM table with an optional WHERE is supported");
+        }
+        reject(delete.getTables() != null && delete.getTables().size() > 1, "DELETE from multiple tables");
+        reject(present(delete.getUsingList()), "USING");
+        reject(present(delete.getJoins()), "JOIN");
+        reject(delete.getLimit() != null, "LIMIT");
+        reject(present(delete.getOrderByElements()), "ORDER BY");
+        reject(delete.getReturningClause() != null, "RETURNING");
+        reject(delete.getOutputClause() != null, "OUTPUT");
+        reject(present(delete.getWithItemsList()), "WITH");
+        reject(delete.getPreferringClause() != null, "PREFERRING");
+        reject(delete.getOracleHint() != null, "an Oracle hint");
+        return new DeleteAst(delete.getTable().getName(),
+                Optional.ofNullable(delete.getWhere()).map(this::expression));
     }
 
     /** Returns the row count of a plain {@code LIMIT n}; rejects offsets, non-literals, and values beyond a long. */
@@ -199,6 +326,36 @@ public final class JSqlParserAdapter implements SqlParser {
         }
         return false;
     }
+  
+    private AstNode createTable(CreateTable create) {
+        if (create.isIfNotExists() || create.getSelect() != null || create.getIndexes() != null || create.getColumnDefinitions() == null) {
+            throw unsupported("Only CREATE TABLE name (column type, ...) is supported");
+        }
+        List<ColumnDefinitionAst> columns = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        for (ColumnDefinition definition : create.getColumnDefinitions()) {
+            if (definition.getColumnSpecs() != null && !definition.getColumnSpecs().isEmpty()) {
+                throw unsupported("Column constraints are not supported");
+            }
+            ColDataType type = definition.getColDataType();
+            if (type.getArgumentsStringList() != null) {
+                throw unsupported("Type parameters such as lengths are not supported");
+            }
+            String name = definition.getColumnName();
+            if (!names.add(name.toLowerCase())) throw unsupported("Duplicate column: " + name);
+            columns.add(new ColumnDefinitionAst(name, columnType(type.getDataType())));
+        }
+        return new CreateTableAst(create.getTable().getName(), columns);
+    }
+
+    private ColumnType columnType(String dataType) {
+        return switch (dataType.toUpperCase()) {
+            case "INT", "INTEGER", "BIGINT" -> ColumnType.INTEGER;
+            case "DOUBLE", "FLOAT", "REAL" -> ColumnType.DOUBLE;
+            case "VARCHAR", "TEXT" -> ColumnType.TEXT;
+            default -> throw unsupported("Unsupported column type: " + dataType);
+        };
+    }
 
     private ExpressionAst binary(BinaryExpression expression, BinaryOperator operator) {
         return new BinaryExpressionAst(expression(expression.getLeftExpression()), operator,
@@ -215,6 +372,14 @@ public final class JSqlParserAdapter implements SqlParser {
                 expression(between.getBetweenExpressionStart()),
                 expression(between.getBetweenExpressionEnd()));
         return between.isNot() ? new NotExpressionAst(range) : range;
+    }
+
+    private void reject(boolean present, String clause) {
+        if (present) throw unsupported(clause + " is not supported");
+    }
+
+    private static boolean present(List<?> values) {
+        return values != null && !values.isEmpty();
     }
 
     private IllegalArgumentException unsupported(String message) {

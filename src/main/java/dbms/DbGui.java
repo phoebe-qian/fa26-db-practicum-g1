@@ -1,0 +1,215 @@
+package dbms;
+
+import dbms.data.CsvLoader;
+import dbms.data.Database;
+import dbms.data.NullValue;
+import dbms.data.Row;
+import dbms.data.Table;
+import dbms.evaluator.Evaluator;
+import dbms.evaluator.SimpleEvaluator;
+import dbms.parser.JSqlParserAdapter;
+import dbms.parser.SqlParser;
+import dbms.planner.Planner;
+import dbms.planner.SimplePlanner;
+
+import javax.swing.*;
+import java.awt.*;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+public final class DbGui extends JFrame {
+    private final Database database = new Database();
+    private final SqlParser parser = new JSqlParserAdapter();
+    private final Planner planner = new SimplePlanner();
+    private final Evaluator evaluator = new SimpleEvaluator();
+
+    private final JTextArea sqlArea = new JTextArea(4, 60);
+    private final JTextArea history = new JTextArea();
+
+    public DbGui(Path csvPath) throws IOException {
+        super("Mini DB Demo");
+        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        setSize(1000, 700);
+        setLocationRelativeTo(null);
+
+        loadCsv(csvPath);
+        buildUi();
+        appendHistory("Loaded 'data' from " + csvPath);
+    }
+
+    private void buildUi() {
+        JButton runButton = new JButton("Run SQL");
+        JButton clearButton = new JButton("Clear");
+        JButton uploadCsvButton = new JButton("Upload CSV");
+
+        runButton.addActionListener(e -> runSql());
+        clearButton.addActionListener(e -> history.setText(""));
+        uploadCsvButton.addActionListener(e -> uploadCsv());
+
+        history.setEditable(false);
+        history.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
+        history.setLineWrap(false);
+        JScrollPane historyScroll = new JScrollPane(history);
+        historyScroll.setBorder(BorderFactory.createTitledBorder("History"));
+
+        sqlArea.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 14));
+        JScrollPane sqlScroll = new JScrollPane(sqlArea);
+
+        JPanel input = new JPanel(new BorderLayout(8, 8));
+        input.setBorder(BorderFactory.createEmptyBorder(0, 12, 12, 12));
+        input.add(new JLabel("Next statements:"), BorderLayout.NORTH);
+        input.add(sqlScroll, BorderLayout.CENTER);
+
+        JPanel buttonRow = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        buttonRow.add(runButton);
+        buttonRow.add(clearButton);
+        buttonRow.add(uploadCsvButton);
+        input.add(buttonRow, BorderLayout.SOUTH);
+
+        Container content = getContentPane();
+        content.setLayout(new BorderLayout(10, 10));
+        content.add(historyScroll, BorderLayout.CENTER);
+        content.add(input, BorderLayout.SOUTH);
+    }
+
+    private void loadCsv(Path csvPath) throws IOException {
+        database.addTable("data", new CsvLoader().load(csvPath));
+    }
+
+    private void runSql() {
+        String sql = sqlArea.getText().trim();
+        if (sql.isEmpty()) {
+            appendHistory("Enter a SQL statement first.");
+            return;
+        }
+        StringBuilder remaining = new StringBuilder();
+        boolean failed = false;
+        for (String part : sql.split(";")) {
+            String statement = part.trim();
+            if (statement.isEmpty()) continue;
+            if (failed) {
+                if (!remaining.isEmpty()) remaining.append(System.lineSeparator());
+                remaining.append(statement).append(";");
+                continue;
+            }
+            String shown = statement + ";";
+            try {
+                Table result = evaluator.evaluate(planner.plan(parser.parse(statement), database), database);
+                appendHistory(shown + System.lineSeparator() + formatGrid(result));
+            } catch (RuntimeException e) {
+                appendHistory(shown + System.lineSeparator() + "Error: " + e.getMessage());
+                failed = true;
+            }
+        }
+        sqlArea.setText(remaining.toString());
+    }
+
+    private void uploadCsv() {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Select CSV file");
+        chooser.setFileSelectionMode(JFileChooser.FILES_ONLY);
+        chooser.setAcceptAllFileFilterUsed(true);
+        int result = chooser.showOpenDialog(this);
+        if (result != JFileChooser.APPROVE_OPTION) {
+            appendHistory("No CSV file selected.");
+            return;
+        }
+
+        Path csvPath = chooser.getSelectedFile().toPath();
+        String tableName = JOptionPane.showInputDialog(this,
+                "Enter the table name to load the CSV into:",
+                "data");
+        if (tableName == null || tableName.trim().isEmpty()) {
+            appendHistory("CSV upload cancelled: no table name supplied.");
+            return;
+        }
+
+        boolean replace = false;
+        if (database.hasTable(tableName)) {
+            int replaceChoice = JOptionPane.showConfirmDialog(this,
+                    "Table '" + tableName + "' already exists. Replace it?",
+                    "Replace existing table",
+                    JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE);
+            replace = replaceChoice == JOptionPane.YES_OPTION;
+            if (!replace) {
+                appendHistory("CSV upload cancelled: existing table was kept.");
+                return;
+            }
+        }
+
+        try {
+            Table loaded = new CsvLoader().load(csvPath);
+            if (replace) {
+                database.replaceTable(tableName, loaded);
+            } else {
+                database.addTable(tableName, loaded);
+            }
+            appendHistory("Loaded CSV from " + csvPath + " into table '" + tableName + "'.");
+        } catch (IOException ex) {
+            appendHistory("Error: " + ex.getMessage());
+        }
+    }
+
+    private void appendHistory(String block) {
+        if (history.getDocument().getLength() > 0) {
+            history.append(System.lineSeparator());
+        }
+        history.append(block);
+        history.append(System.lineSeparator());
+        history.setCaretPosition(history.getDocument().getLength());
+    }
+
+    private static String formatGrid(Table table) {
+        List<List<String>> data = new ArrayList<>();
+        data.add(table.schema().stream().map(column -> column.name()).toList());
+        for (Row row : table.rows()) {
+            data.add(row.values().stream().map(DbGui::formatCell).toList());
+        }
+
+        int columnCount = table.schema().size();
+        int[] widths = new int[columnCount];
+        for (int col = 0; col < columnCount; col++) {
+            int maxWidth = table.schema().get(col).name().length();
+            for (List<String> row : data) {
+                maxWidth = Math.max(maxWidth, row.get(col).length());
+            }
+            widths[col] = maxWidth;
+        }
+
+        List<String> lines = new ArrayList<>();
+        String separator = buildSeparator(widths);
+        lines.add(separator);
+        lines.add(formatRow(data.get(0), widths));
+        lines.add(separator);
+        for (int i = 1; i < data.size(); i++) {
+            lines.add(formatRow(data.get(i), widths));
+        }
+        lines.add(separator);
+        return String.join(System.lineSeparator(), lines);
+    }
+
+    private static String buildSeparator(int[] widths) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("+");
+        for (int width : widths) {
+            sb.append("-").append("-".repeat(Math.max(0, width + 1))).append("+");
+        }
+        return sb.toString();
+    }
+
+    private static String formatRow(List<String> values, int[] widths) {
+        List<String> padded = new ArrayList<>();
+        for (int i = 0; i < values.size(); i++) {
+            padded.add(String.format("%-" + widths[i] + "s", values.get(i)));
+        }
+        return "| " + String.join(" | ", padded) + " |";
+    }
+
+    private static String formatCell(Object value) {
+        if (NullValue.isNull(value)) return "NULL";
+        return String.valueOf(value);
+    }
+}
