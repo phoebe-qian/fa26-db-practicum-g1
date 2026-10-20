@@ -257,6 +257,88 @@ class EvaluatorTest {
         ), result.rows());
     }
 
+    @Test
+    void havingCanCheckNullAggregateWithoutGroupBy() {
+        Table table = new Table(
+                List.of(new Column("age", ColumnType.INTEGER)),
+                List.of(new Row(List.of(NullValue.INSTANCE)))
+        );
+
+        Table result = run(table,
+                "SELECT 1 FROM data HAVING MIN(age) IS NULL");
+
+        assertEquals(
+                List.of(new Row(List.of(1L))),
+                result.rows()
+        );
+    }
+
+    @Test
+    void rejectsUngroupedColumnInsideIsNullInHaving() {
+        Table table = new Table(
+                List.of(
+                        new Column("city", ColumnType.TEXT),
+                        new Column("age", ColumnType.INTEGER)
+                ),
+                List.of(new Row(List.of("Boston", 20L)))
+        );
+
+        Database database = new Database();
+        database.addTable("data", table);
+
+        var ast = new JSqlParserAdapter().parse(
+                "SELECT city, COUNT(*) FROM data " +
+                        "GROUP BY city HAVING age IS NULL"
+        );
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new SimplePlanner().plan(ast, database)
+        );
+    }
+
+    @Test
+    void preservesProjectedTypesAndGroupsByMultipleColumns() {
+        Table table = new Table(
+                List.of(
+                        new Column("city", ColumnType.TEXT),
+                        new Column("age", ColumnType.INTEGER)
+                ),
+                List.of(
+                        new Row(List.of("Boston", 20L)),
+                        new Row(List.of("Boston", 20L)),
+                        new Row(List.of("Boston", 40L)),
+                        new Row(List.of("NYC", 20L))
+                )
+        );
+
+        // Regular projection must preserve the original column type.
+        Table projected = run(table, "SELECT age FROM data");
+
+        assertEquals(
+                List.of(new Column("age", ColumnType.INTEGER)),
+                projected.schema()
+        );
+
+        // GROUP BY must preserve types and create separate groups
+        // for different combinations of city and age.
+        Table grouped = run(table,
+                "SELECT city, age, COUNT(*) " +
+                        "FROM data GROUP BY city, age ORDER BY city, age");
+
+        assertEquals(ColumnType.TEXT, grouped.schema().get(0).type());
+        assertEquals(ColumnType.INTEGER, grouped.schema().get(1).type());
+
+        assertEquals(
+                List.of(
+                        new Row(List.of("Boston", 20L, 2L)),
+                        new Row(List.of("Boston", 40L, 1L)),
+                        new Row(List.of("NYC", 20L, 1L))
+                ),
+                grouped.rows()
+        );
+    }
+
     @Test void globalAggregateReturnsOneRowForEmptyInput() {
         Table empty = new Table(List.of(new Column("age")), List.of());
 
