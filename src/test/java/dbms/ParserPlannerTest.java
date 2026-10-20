@@ -328,4 +328,14 @@ class ParserPlannerTest {
         assertEquals(List.of(new AggregateAst(AggregateFunction.COUNT, new ColumnAst("*"))),
                 groupBy.aggregates());
     }
+
+    @Test
+    void rejectsAggregateInsideIsNullInWhere() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new JSqlParserAdapter().parse(
+                        "SELECT * FROM data WHERE MIN(age) IS NULL"
+                )
+        );
+    }
 }
