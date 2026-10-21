@@ -29,7 +29,7 @@ public final class SimplePlanner implements Planner {
         }
 
         if (ast instanceof CreateIndexAst create) {
-            return new CreateIndexPlan(create.name(), create.tableName(), create.column());
+            return new CreateIndexPlan(create.name(), create.tableName(), create.column(), create.unique());
         }
 
         if (ast instanceof DropIndexAst drop) {

@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.Optional;
 
 public final class Database {
-    private record IndexDefinition(String name, String tableName, String column) {}
+    private record IndexDefinition(String name, String tableName, String column, boolean unique) {}
 
     private final Map<String, Table> tables = new LinkedHashMap<>();
     /** Index name and column, kept even when a later write rebuilds the tree. */
@@ -53,7 +53,7 @@ public final class Database {
     }
 
     /** Stores the definition and builds its tree. A second index on the same column is an error. */
-    public void createIndex(String name, String tableName, String column) {
+    public void createIndex(String name, String tableName, String column, boolean unique) {
         String key = name.toLowerCase();
         if (definitions.containsKey(key)) {
             throw new IllegalArgumentException("Index \"" + name + "\" already exists");
@@ -64,8 +64,8 @@ public final class Database {
             throw new IllegalArgumentException(
                     "Column \"" + column + "\" of table \"" + tableName + "\" already has an index");
         }
-        ColumnIndex tree = new ColumnIndex(table, position);
-        definitions.put(key, new IndexDefinition(name, tableName, column));
+        ColumnIndex tree = new ColumnIndex(table, position, unique);
+        definitions.put(key, new IndexDefinition(name, tableName, column, unique));
         trees.put(key, tree);
     }
 
@@ -107,8 +107,7 @@ public final class Database {
         Map<String, ColumnIndex> rebuilt = new LinkedHashMap<>();
         for (IndexDefinition definition : snapshotDefinitions.values()) {
             Table table = snapshot.get(definition.tableName().toLowerCase());
-            rebuilt.put(definition.name().toLowerCase(),
-                    new ColumnIndex(table, table.columnIndex(definition.column())));
+            rebuilt.put(definition.name().toLowerCase(), tree(table, definition));
         }
         tables.clear();
         tables.putAll(snapshot);
@@ -135,10 +134,13 @@ public final class Database {
         Map<String, ColumnIndex> rebuilt = new LinkedHashMap<>();
         for (IndexDefinition definition : definitions.values()) {
             if (!definition.tableName().equalsIgnoreCase(tableKey)) continue;
-            rebuilt.put(definition.name().toLowerCase(),
-                    new ColumnIndex(table, table.columnIndex(definition.column())));
+            rebuilt.put(definition.name().toLowerCase(), tree(table, definition));
         }
         return rebuilt;
+    }
+
+    private static ColumnIndex tree(Table table, IndexDefinition definition) {
+        return new ColumnIndex(table, table.columnIndex(definition.column()), definition.unique());
     }
 
     private void requireTransaction(String command) {

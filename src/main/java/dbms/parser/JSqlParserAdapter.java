@@ -407,9 +407,10 @@ public final class JSqlParserAdapter implements SqlParser {
 
     private AstNode createIndex(CreateIndex create) {
         Index index = create.getIndex();
+        boolean unique = index != null && "UNIQUE".equalsIgnoreCase(index.getType());
         boolean plain = index != null
                 && !create.isUsingIfNotExists()
-                && index.getType() == null
+                && (index.getType() == null || unique)
                 && index.getUsing() == null
                 && !present(create.getTailParameters())
                 && !present(index.getIndexSpec())
@@ -420,7 +421,7 @@ public final class JSqlParserAdapter implements SqlParser {
                 && !present(index.getColumns().get(0).getParams());
         if (!plain) throw unsupported("Only CREATE INDEX name ON table (column) is supported");
         return new CreateIndexAst(index.getName(), create.getTable().getName(),
-                index.getColumns().get(0).getColumnName());
+                index.getColumns().get(0).getColumnName(), unique);
     }
 
     private AstNode dropIndex(Drop drop) {

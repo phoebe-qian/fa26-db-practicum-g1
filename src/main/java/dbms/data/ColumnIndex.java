@@ -15,7 +15,7 @@ public final class ColumnIndex {
     private final TreeMap<Object, List<Integer>> positions = new TreeMap<>(Values::compare);
     private Class<?> kind; // Number or String; null when the column has no non-null values
 
-    ColumnIndex(Table table, int column) {
+    ColumnIndex(Table table, int column, boolean unique) {
         String name = table.schema().get(column).name();
         for (int i = 0; i < table.rows().size(); i++) {
             Object value = table.rows().get(i).valueAt(column);
@@ -28,7 +28,11 @@ public final class ColumnIndex {
                 throw new IllegalArgumentException("Column \"" + name + "\" contains mixed types");
             }
             kind = valueKind;
-            positions.computeIfAbsent(value, key -> new ArrayList<>()).add(i);
+            List<Integer> rows = positions.computeIfAbsent(value, key -> new ArrayList<>());
+            rows.add(i);
+            if (unique && rows.size() > 1) {
+                throw new IllegalArgumentException("Column \"" + name + "\" contains duplicate values");
+            }
         }
     }
 

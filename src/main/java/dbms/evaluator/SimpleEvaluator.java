@@ -357,7 +357,7 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table createIndex(CreateIndexPlan plan, Database database) {
-        database.createIndex(plan.name(), plan.tableName(), plan.column());
+        database.createIndex(plan.name(), plan.tableName(), plan.column(), plan.unique());
         return indexStatus(plan.name(), plan.column());
     }
 

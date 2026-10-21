@@ -109,7 +109,6 @@ class CreateIndexTest {
 
     @Test void rejectedFormsDoNotParse() {
         for (String sql : List.of(
-                "CREATE UNIQUE INDEX age_idx ON people (age)",
                 "CREATE INDEX IF NOT EXISTS age_idx ON people (age)",
                 "CREATE INDEX age_idx ON people (age, name)",
                 "CREATE INDEX age_idx ON people (age ASC)",
@@ -141,6 +140,34 @@ class CreateIndexTest {
         run(database, "ROLLBACK");
         assertEquals(1, database.log().size());
         assertInstanceOf(IndexScanPlan.class, access(database, sql));
+    }
+
+    @Test void uniqueIndexRejectsADuplicateAndAllowsNulls() {
+        Database database = people();
+        run(database, "CREATE UNIQUE INDEX age_idx ON people (age)");
+        assertInstanceOf(IndexScanPlan.class, access(database, "SELECT name FROM people WHERE age = 30"));
+        IllegalArgumentException duplicate = assertThrows(IllegalArgumentException.class,
+                () -> run(database, "INSERT INTO people VALUES ('Lin', 30)"));
+        assertTrue(duplicate.getMessage().contains("age"));
+        assertEquals(List.of(new Row(List.of("Ada"))), run(database, "SELECT name FROM people WHERE age = 30").rows());
+        run(database, "INSERT INTO people VALUES ('Lin', 31)");
+        assertThrows(IllegalArgumentException.class, () -> run(database, "UPDATE people SET age = 30 WHERE name = 'Lin'"));
+        assertEquals(List.of(new Row(List.of("Lin"))), run(database, "SELECT name FROM people WHERE age = 31").rows());
+
+        run(database, "INSERT INTO people VALUES ('Mae', NULL)");
+        run(database, "INSERT INTO people VALUES ('Grace', NULL)");
+        assertEquals(List.of(new Row(List.of("Mae")), new Row(List.of("Grace"))),
+                run(database, "SELECT name FROM people WHERE age IS NULL").rows());
+
+        Database shared = new Database();
+        run(shared, "CREATE TABLE people (name TEXT, age INTEGER)");
+        run(shared, "INSERT INTO people VALUES ('Ada', 30)");
+        run(shared, "INSERT INTO people VALUES ('Lin', 30)");
+        IllegalArgumentException existing = assertThrows(IllegalArgumentException.class,
+                () -> run(shared, "CREATE UNIQUE INDEX age_idx ON people (age)"));
+        assertTrue(existing.getMessage().contains("age"));
+        assertInstanceOf(ScanPlan.class, assertInstanceOf(FilterPlan.class,
+                access(shared, "SELECT name FROM people WHERE age = 30")).input());
     }
 
     @Test void orNotAndNotEqualScan() {
