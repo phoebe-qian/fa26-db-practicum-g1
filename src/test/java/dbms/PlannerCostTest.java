@@ -176,7 +176,7 @@ class PlannerCostTest {
         Database database = hundredRows(IndexMode.LAZY);
         Table result = run(new CostBasedPlanner().plan(
                 parse("EXPLAIN SELECT name FROM data WHERE id = 7"), database), database);
-        assertTrue(result.toString().contains("IndexScan data.id = 7  cost 11"));
+        assertTrue(result.toString().contains("IndexScan data.id = 7: cost 11"));
         assertFalse(result.toString().contains("name7"));
     }
 }

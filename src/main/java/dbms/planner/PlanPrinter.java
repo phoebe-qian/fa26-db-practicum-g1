@@ -48,21 +48,21 @@ public final class PlanPrinter {
         } else if (plan instanceof GroupByPlan group) {
             write(group.input(), lines, database);
             String columns = group.groupBy().stream().map(PlanPrinter::expression).collect(Collectors.joining(", "));
-            lines.add(columns.isEmpty() ? "GroupBy" : "GroupBy " + columns);
+            lines.add(columns.isEmpty() ? "GroupBy" : "GroupBy: " + columns);
         } else if (plan instanceof SortPlan sort) {
             write(sort.input(), lines, database);
-            lines.add("Sort " + sort.orderBy().stream()
+            lines.add("Sort: " + sort.orderBy().stream()
                     .map(order -> expression(order.expression()) + (order.ascending() ? "" : " DESC"))
                     .collect(Collectors.joining(", ")));
         } else if (plan instanceof ProjectPlan project) {
             write(project.input(), lines, database);
-            lines.add("Project " + project.expressions().stream().map(PlanPrinter::expression).collect(Collectors.joining(", ")));
+            lines.add("Project: " + project.expressions().stream().map(PlanPrinter::expression).collect(Collectors.joining(", ")));
         } else if (plan instanceof DistinctPlan distinct) {
             write(distinct.input(), lines, database);
             lines.add("Distinct");
         } else if (plan instanceof LimitPlan limit) {
             write(limit.input(), lines, database);
-            lines.add("Limit " + limit.count());
+            lines.add("Limit: " + limit.count());
         } else {
             lines.add(plan.getClass().getSimpleName());
         }
@@ -90,7 +90,7 @@ public final class PlanPrinter {
 
     private static void add(List<String> lines, String text, Plan priced, Database database) {
         if (priced != null && database != null && tableExists(priced, database)) {
-            text = text + "  cost " + formatCost(new CostBasedPlanner().cost(priced, database));
+            text = text + ": cost " + formatCost(new CostBasedPlanner().cost(priced, database));
         }
         lines.add(text);
     }
