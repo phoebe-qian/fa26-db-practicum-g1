@@ -17,6 +17,8 @@ import java.util.Map;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 
 public final class SimpleEvaluator implements Evaluator {
     private final ExpressionEvaluator expressions = new ExpressionEvaluator();
@@ -174,9 +176,17 @@ public final class SimpleEvaluator implements Evaluator {
         }
 
         List<Object> values = new ArrayList<>();
+        Set<Object> seen = new HashSet<>();
         for (Row row : rows) {
             Object value = expressions.evaluate(aggregate.argument(), row, input);
-            if (!NullValue.isNull(value)) values.add(value);
+            if (NullValue.isNull(value)) continue;
+            if (aggregate.distinct()) {
+                // Match SQL numeric equality, including mixed integer and decimal values.
+                Object key = value instanceof Number number
+                        ? new BigDecimal(number.toString()).stripTrailingZeros() : value;
+                if (!seen.add(key)) continue;
+            }
+            values.add(value);
         }
 
         return switch (aggregate.function()) {
