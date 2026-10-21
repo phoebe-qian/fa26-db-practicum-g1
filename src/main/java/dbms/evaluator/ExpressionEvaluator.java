@@ -10,7 +10,7 @@ import java.math.BigDecimal;
 public final class ExpressionEvaluator {
     public Object evaluate(ExpressionAst expression, Row row, Table input) {
         if (expression instanceof ColumnAst column) {
-            return row.valueAt(input.columnIndex(column.name()));
+            return row.valueAt(input.columnIndex(column.table(), column.name()));
         }
         if (expression instanceof LiteralAst literal) return literal.value();
         if (expression instanceof AggregateAst aggregate) return row.valueAt(input.columnIndex(aggregate.columnName()));

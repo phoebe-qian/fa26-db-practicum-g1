@@ -29,6 +29,7 @@ public final class SimpleEvaluator implements Evaluator {
                     List.of(new Row(List.of(explain.input().toString()))));
         }
         if (plan instanceof ScanPlan scan) return database.table(scan.tableName());
+        if (plan instanceof JoinPlan join) return join(join, database);
         if (plan instanceof FilterPlan filter) return filter(filter, database);
         if (plan instanceof GroupByPlan groupBy) return groupBy(groupBy, database);
         if (plan instanceof SortPlan sort) return sort(sort, database);
@@ -334,8 +335,8 @@ public final class SimpleEvaluator implements Evaluator {
 
     private Column projectedColumn(ExpressionAst expression, Table input) {
         if (expression instanceof ColumnAst column) {
-            Column sourceColumn = input.schema().get(input.columnIndex(column.name()));
-            return new Column(column.name(), sourceColumn.type());
+            int index = input.columnIndex(column.table(), column.name());
+            return new Column(column.name(), input.schema().get(index).type());
         }
         if (expression instanceof AggregateAst aggregate) return new Column(aggregate.displayName());
         if (expression instanceof LiteralAst literal) return new Column(String.valueOf(literal.value()));
@@ -352,5 +353,36 @@ public final class SimpleEvaluator implements Evaluator {
         Table table = new Table(schema, List.of());
         database.addTable(plan.tableName(), table);
         return table;
+    }
+
+    private Table join(JoinPlan plan, Database database) {
+        Table left = qualify(plan.left(), database);
+        Table right = qualify(plan.right(), database);
+        List<Column> schema = new ArrayList<>(left.schema());
+        schema.addAll(right.schema());
+        Table shape = new Table(schema, List.of());
+
+        // Resolve the ON columns once against an all-NULL row, so a bad name fails even if a table is empty.
+        expressions.evaluate(plan.condition(),
+                new Row(Collections.nCopies(schema.size(), NullValue.INSTANCE)), shape);
+
+        List<Row> rows = new ArrayList<>();
+        for (Row l : left.rows()) {
+            for (Row r : right.rows()) {
+                List<Object> values = new ArrayList<>(l.values());
+                values.addAll(r.values());
+                Row combined = new Row(values);
+                // Same rule as WHERE: only TRUE keeps the pair; unknown (NULL = NULL) drops it.
+                if (Boolean.TRUE.equals(expressions.evaluate(plan.condition(), combined, shape))) {
+                    rows.add(combined);
+                }
+            }
+        }
+        return new Table(schema, rows);
+    }
+
+    private Table qualify(Plan side, Database database) {
+        Table table = evaluate(side, database);
+        return side instanceof ScanPlan scan ? table.qualifiedBy(scan.tableName()) : table;
     }
 }

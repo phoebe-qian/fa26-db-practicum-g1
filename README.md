@@ -71,6 +71,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - DISTINCT arguments in COUNT, SUM, AVG, MIN, and MAX (for example, COUNT(DISTINCT city)); NULL values are ignored
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong
+- Inner equi-join of two named tables: `SELECT ... FROM a JOIN b ON a.x = b.y` (other joins are rejected)
 
 ### To-be supported
 
@@ -79,7 +80,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 ### Out of scope for now
 
-- Joins, subqueries, grouping sets/ROLLUP, windows
+- Subqueries, grouping sets/ROLLUP, windows
 - UNION, arithmetic, LIKE/IN
 - DDL other than CREATE TABLE
 - CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
