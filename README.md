@@ -64,6 +64,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - Unknown table and column names error before the query runs, on empty and non-empty tables
 - LIMIT n (first n rows)
 - EXPLAIN SELECT returns the plan without executing the query
+- GUI logical plan tree with labeled operators and circular relation leaves labeled with table names, data-flow arrows, scrolling for deep or branching plans, and clickable operator properties; refreshes for each planned statement (plan transformations and physical operator selection are future work)
 - INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
 - ORDER BY with multiple sort keys and ASC/DESC
 - GROUP BY with COUNT, SUM, AVG, MIN, and MAX; HAVING filters groups
