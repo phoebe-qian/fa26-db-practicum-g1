@@ -21,6 +21,6 @@ public record SelectAst(String tableName, List<ExpressionAst> selections,
     public SelectAst(String tableName, List<ExpressionAst> selections,
                      Optional<ExpressionAst> where, List<OrderByAst> orderBy,
                      Optional<Long> limit, boolean distinct) {
-        this(tableName, selections, where, orderBy, limit, distinct, List.of(), Optional.empty());
+        this(tableName, selections, Optional.empty(), where, orderBy, limit, distinct, List.of(), Optional.empty());
     }
 }

@@ -206,11 +206,11 @@ public final class SimplePlanner implements Planner {
         }
       
         for (ExpressionAst expression : select.groupBy()) {
-            validateColumns(expression, table, select.tableName());
+            validateColumns(expression, shape, scope);
         }
 
         if (select.having().isPresent()) {
-            validateColumns(select.having().get(), table, select.tableName());
+            validateColumns(select.having().get(), shape, scope);
         }
 
         for (ExpressionAst selection : select.selections()) validateColumns(selection, shape, scope);
@@ -235,7 +235,7 @@ public final class SimplePlanner implements Planner {
             }
 
         } else if (expression instanceof AggregateAst aggregate) {
-            validateColumns(aggregate.argument(), table, tableName);
+            validateColumns(aggregate.argument(), shape, scope);
           
         } else if (expression instanceof BinaryExpressionAst binary) {
             validateColumns(binary.left(), shape, scope);

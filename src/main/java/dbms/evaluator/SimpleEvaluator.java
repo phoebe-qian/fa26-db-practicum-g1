@@ -29,6 +29,7 @@ public final class SimpleEvaluator implements Evaluator {
                     List.of(new Row(List.of(explain.input().toString()))));
         }
         if (plan instanceof ScanPlan scan) return database.table(scan.tableName());
+        if (plan instanceof JoinPlan join) return join(join, database);
         if (plan instanceof FilterPlan filter) return filter(filter, database);
         if (plan instanceof GroupByPlan groupBy) return groupBy(groupBy, database);
         if (plan instanceof SortPlan sort) return sort(sort, database);
@@ -48,7 +49,6 @@ public final class SimpleEvaluator implements Evaluator {
 
     private Table change(Plan plan, Database database) {
         if (plan instanceof CreateTablePlan create) return createTable(create, database);
-        if (plan instanceof JoinPlan join) return join(join, database);
         if (plan instanceof InsertPlan insert) return insert(insert, database);
         if (plan instanceof UpdatePlan update) return update(update, database);
         return delete((DeletePlan) plan, database);
