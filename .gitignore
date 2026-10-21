@@ -13,3 +13,6 @@ target/
 # OS
 .DS_Store
 Thumbs.db
+
+# Downloaded 300k-car sample. See data/sample-300k-evs.md. See README.md
+data/sample-300k-evs.csv

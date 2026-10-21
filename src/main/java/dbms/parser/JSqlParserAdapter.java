@@ -14,9 +14,12 @@ import net.sf.jsqlparser.expression.StringValue;
 import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
 import net.sf.jsqlparser.expression.operators.conditional.OrExpression;
 import net.sf.jsqlparser.expression.operators.relational.*;
+import net.sf.jsqlparser.expression.Function;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
+import net.sf.jsqlparser.statement.Commit;
+import net.sf.jsqlparser.statement.RollbackStatement;
 import net.sf.jsqlparser.statement.Statement;
 import net.sf.jsqlparser.statement.create.table.ColDataType;
 import net.sf.jsqlparser.statement.create.table.ColumnDefinition;
@@ -41,6 +44,7 @@ import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Locale;
 
 public final class JSqlParserAdapter implements SqlParser {
     private static final Map<Class<? extends Expression>, BinaryOperator> COMPARISONS = Map.of(
@@ -52,8 +56,12 @@ public final class JSqlParserAdapter implements SqlParser {
             MinorThanEquals.class, BinaryOperator.LESS_THAN_OR_EQUAL);
 
     @Override public AstNode parse(String sql) {
+        // JSqlParser cannot parse BEGIN, so a plain BEGIN is matched before parsing.
+        if (sql.strip().matches("(?i)BEGIN\\s*;?")) return new TransactionAst(TransactionCommand.BEGIN);
         try {
             Statement statement = CCJSqlParserUtil.parse(sql);
+            if (statement instanceof Commit) return new TransactionAst(TransactionCommand.COMMIT);
+            if (statement instanceof RollbackStatement rollback) return rollback(rollback);
             if (statement instanceof CreateTable create) return createTable(create);
 
           
@@ -88,8 +96,10 @@ public final class JSqlParserAdapter implements SqlParser {
             if (!(plain.getFromItem() instanceof Table table)) {
                 throw unsupported("SELECT must read from one named table");
             }
-            if (plain.getGroupBy() != null || plain.getHaving() != null) {
-                throw unsupported("Grouping and HAVING are not supported");
+            if (plain.getGroupBy() != null && (plain.getGroupBy().isMysqlWithRollup()
+                    || (plain.getGroupBy().getGroupingSets() != null
+                    && !plain.getGroupBy().getGroupingSets().isEmpty()))) {
+                throw unsupported("GROUPING SETS and ROLLUP are not supported");
             }
             Optional<JoinAst> join = plain.getJoins() == null
                     ? Optional.empty() : Optional.of(joinOf(table, plain.getJoins()));
@@ -113,6 +123,23 @@ public final class JSqlParserAdapter implements SqlParser {
                 }
                 selections.add(expression instanceof AllColumns ? new ColumnAst("*") : expression(expression));
             }
+            List<ExpressionAst> groupBy = new ArrayList<>();
+            if (plain.getGroupBy() != null && plain.getGroupBy().getGroupByExpressionList() != null) {
+                for (Object item : plain.getGroupBy().getGroupByExpressionList()) {
+                    if (!(item instanceof Expression groupExpression)) {
+                        throw unsupported("Unsupported GROUP BY expression");
+                    }
+                    groupBy.add(expression(groupExpression));
+                }
+            }
+
+            Optional<ExpressionAst> where = Optional.ofNullable(plain.getWhere()).map(this::expression);
+            if (where.isPresent() && containsAggregate(where.get())) {
+                throw unsupported("Aggregate functions are not allowed in WHERE");
+            }
+            if (groupBy.stream().anyMatch(this::containsAggregate)) {
+                throw unsupported("Aggregate functions are not allowed in GROUP BY");
+            }
             List<OrderByAst> orderBy = new ArrayList<>();
             if (plain.getOrderByElements() != null) {
                 for (OrderByElement item : plain.getOrderByElements()) {
@@ -122,11 +149,11 @@ public final class JSqlParserAdapter implements SqlParser {
                     ));
                 }
             }
-            SelectAst query = new SelectAst(table.getName(), selections, join,
-                    Optional.ofNullable(plain.getWhere()).map(this::expression),
-                    orderBy,
+            Optional<ExpressionAst> having = Optional.ofNullable(plain.getHaving()).map(this::expression);
+            SelectAst query = new SelectAst(table.getName(), selections, join, 
+                    where, orderBy,
                     Optional.ofNullable(plain.getLimit()).map(this::limit),
-                    plain.getDistinct() != null);
+                    plain.getDistinct() != null, groupBy, having);
             return explain ? new ExplainAst(query) : query;
         } catch (JSQLParserException e) {
             throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
@@ -144,6 +171,7 @@ public final class JSqlParserAdapter implements SqlParser {
         if (expression instanceof LongValue value) return new LiteralAst(value.getValue());
         if (expression instanceof DoubleValue value) return new LiteralAst(value.getValue());
         if (expression instanceof StringValue value) return new LiteralAst(value.getValue());
+        if (expression instanceof Function function) return aggregate(function);
         if (expression instanceof BooleanValue value) return new LiteralAst(value.getValue());
         if (expression instanceof NullValue) return new LiteralAst(dbms.data.NullValue.INSTANCE);
         if (expression instanceof NotExpression not) return new NotExpressionAst(expression(not.getExpression()));
@@ -241,6 +269,14 @@ public final class JSqlParserAdapter implements SqlParser {
                 Optional.ofNullable(delete.getWhere()).map(this::expression));
     }
 
+    /** Accepts only a plain {@code ROLLBACK}; the other forms JSqlParser reads as a rollback are rejected. */
+    private TransactionAst rollback(RollbackStatement rollback) {
+        reject(rollback.isUsingWorkKeyword(), "ROLLBACK WORK");
+        reject(rollback.getSavepointName() != null, "ROLLBACK TO SAVEPOINT");
+        reject(rollback.getForceDistributedTransactionIdentifier() != null, "ROLLBACK FORCE");
+        return new TransactionAst(TransactionCommand.ROLLBACK);
+    }
+
     /** Returns the row count of a plain {@code LIMIT n}; rejects offsets, non-literals, and values beyond a long. */
     private long limit(Limit limit) {
         if (limit.getOffset() != null) { // MySQL-style LIMIT offset, count
@@ -284,6 +320,65 @@ public final class JSqlParserAdapter implements SqlParser {
         return new JoinAst(right.getName(), condition);
     }
 
+    private ExpressionAst aggregate(Function function) {
+        AggregateFunction aggregateFunction;
+        try {
+            aggregateFunction = AggregateFunction.valueOf(
+                    function.getName().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw unsupported("Unsupported function: " + function.getName());
+        }
+        ExpressionAst argument;
+        boolean countStar = function.getParameters() != null
+                && function.getParameters().size() == 1
+                && function.getParameters().get(0) instanceof AllColumns;
+        if (function.isAllColumns() || countStar) {
+            if (function.isDistinct()) {
+                throw unsupported("DISTINCT aggregate arguments cannot use *");
+            }
+            if (aggregateFunction != AggregateFunction.COUNT) {
+                throw unsupported("Only COUNT(*) may use *");
+            }
+            argument = new ColumnAst("*");
+        } else {
+            if (function.getParameters() == null
+                    || function.getParameters().size() != 1) {
+                throw unsupported(aggregateFunction + " requires exactly one argument");
+            }
+            argument = expression(function.getParameters().get(0));
+            if (containsAggregate(argument)) {
+                throw unsupported("Nested aggregate functions are not supported");
+            }
+
+            if (argument instanceof ColumnAst column && column.name().equals("*")) {
+                throw unsupported("Only COUNT(*) may use *");
+            }
+        }
+        return new AggregateAst(aggregateFunction, argument, function.isDistinct());
+    }
+
+    private boolean containsAggregate(ExpressionAst expression) {
+        if (expression instanceof AggregateAst) return true;
+
+        if (expression instanceof BinaryExpressionAst binary) {
+            return containsAggregate(binary.left()) || containsAggregate(binary.right());
+        }
+        if (expression instanceof BooleanExpressionAst bool) {
+            return containsAggregate(bool.left()) || containsAggregate(bool.right());
+        }
+        if (expression instanceof NotExpressionAst not) {
+            return containsAggregate(not.expression());
+        }
+        if (expression instanceof IsNullAst isNull) {
+            return containsAggregate(isNull.operand());
+        }
+        if (expression instanceof BetweenExpressionAst between) {
+            return containsAggregate(between.value()) || containsAggregate(between.low())
+                    || containsAggregate(between.high());
+        }
+        return false;
+    }
+  
     private AstNode createTable(CreateTable create) {
         if (create.isIfNotExists() || create.getSelect() != null || create.getIndexes() != null || create.getColumnDefinitions() == null) {
             throw unsupported("Only CREATE TABLE name (column type, ...) is supported");

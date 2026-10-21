@@ -1,6 +1,7 @@
 package dbms;
 
 import dbms.data.CsvLoader;
+import dbms.data.CsvExporter;
 import dbms.data.Database;
 import dbms.data.NullValue;
 import dbms.data.Row;
@@ -15,6 +16,7 @@ import dbms.planner.SimplePlanner;
 import javax.swing.*;
 import java.awt.*;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -43,10 +45,12 @@ public final class DbGui extends JFrame {
         JButton runButton = new JButton("Run SQL");
         JButton clearButton = new JButton("Clear");
         JButton uploadCsvButton = new JButton("Upload CSV");
+        JButton exportCsvButton = new JButton("Export table to CSV");
 
         runButton.addActionListener(e -> runSql());
         clearButton.addActionListener(e -> history.setText(""));
         uploadCsvButton.addActionListener(e -> uploadCsv());
+        exportCsvButton.addActionListener(e -> exportCsv());
 
         history.setEditable(false);
         history.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
@@ -66,6 +70,7 @@ public final class DbGui extends JFrame {
         buttonRow.add(runButton);
         buttonRow.add(clearButton);
         buttonRow.add(uploadCsvButton);
+        buttonRow.add(exportCsvButton);
         input.add(buttonRow, BorderLayout.SOUTH);
 
         Container content = getContentPane();
@@ -150,6 +155,35 @@ public final class DbGui extends JFrame {
             appendHistory("Loaded CSV from " + csvPath + " into table '" + tableName + "'.");
         } catch (IOException ex) {
             appendHistory("Error: " + ex.getMessage());
+        }
+    }
+
+    private void exportCsv() {
+        if (database.tableNames().isEmpty()) {
+            appendHistory("No tables are available to export.");
+            return;
+        }
+
+        JComboBox<String> tablePicker = new JComboBox<>(database.tableNames().toArray(String[]::new));
+        if (JOptionPane.showConfirmDialog(this, tablePicker, "Choose table to export",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
+
+        String tableName = (String) tablePicker.getSelectedItem();
+        if (tableName == null) return;
+        JFileChooser chooser = new JFileChooser();
+        chooser.setDialogTitle("Save table as CSV");
+        chooser.setSelectedFile(Path.of(tableName + ".csv").toFile());
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
+
+        Path csvPath = chooser.getSelectedFile().toPath();
+        if (Files.exists(csvPath)
+                && JOptionPane.showConfirmDialog(this, "Replace existing file?", "Confirm replacement",
+                JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+        try {
+            new CsvExporter().export(database.table(tableName), csvPath);
+            appendHistory("Exported table '" + tableName + "' to " + csvPath + ".");
+        } catch (IOException | RuntimeException exception) {
+            appendHistory("Error exporting CSV: " + exception.getMessage());
         }
     }
 

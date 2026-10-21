@@ -18,7 +18,11 @@ import dbms.parser.ast.LiteralAst;
 import dbms.parser.ast.NotExpressionAst;
 import dbms.parser.ast.OrderByAst;
 import dbms.parser.ast.SelectAst;
+import dbms.parser.ast.AggregateAst;
+import dbms.parser.ast.AggregateFunction;
 import dbms.parser.ast.IsNullAst;
+import dbms.parser.ast.TransactionAst;
+import dbms.parser.ast.TransactionCommand;
 import dbms.planner.SimplePlanner;
 import dbms.planner.plan.DistinctPlan;
 import dbms.planner.plan.FilterPlan;
@@ -28,6 +32,8 @@ import dbms.planner.plan.ScanPlan;
 import dbms.planner.plan.CreateTablePlan;
 import dbms.data.NullValue;
 import dbms.planner.plan.SortPlan;
+import dbms.planner.plan.GroupByPlan;
+import dbms.planner.plan.TransactionPlan;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -306,5 +312,83 @@ class ParserPlannerTest {
                 ),
                 plan.columns()
         );
+    }
+
+    @Test void parsesGroupByHavingAndPlansGrouping() {
+        SelectAst ast = assertInstanceOf(SelectAst.class, new JSqlParserAdapter().parse(
+                "SELECT city, COUNT(*) FROM data GROUP BY city HAVING COUNT(*) > 1"));
+
+        assertEquals(List.of(new ColumnAst("city")), ast.groupBy());
+        assertEquals(Optional.of(new BinaryExpressionAst(
+                new AggregateAst(AggregateFunction.COUNT, new ColumnAst("*")),
+                BinaryOperator.GREATER_THAN, new LiteralAst(1L))), ast.having());
+
+        ProjectPlan project = assertInstanceOf(ProjectPlan.class, new SimplePlanner().plan(ast));
+        FilterPlan having = assertInstanceOf(FilterPlan.class, project.input());
+        GroupByPlan groupBy = assertInstanceOf(GroupByPlan.class, having.input());
+
+        assertEquals(List.of(new ColumnAst("city")), groupBy.groupBy());
+        assertEquals(List.of(new AggregateAst(AggregateFunction.COUNT, new ColumnAst("*"))),
+                groupBy.aggregates());
+    }
+
+    @Test void plansOrdinaryAndDistinctAggregatesSeparately() {
+        var ast = new JSqlParserAdapter().parse(
+                "SELECT COUNT(age), COUNT(DISTINCT age) FROM data");
+        ProjectPlan project = assertInstanceOf(ProjectPlan.class, new SimplePlanner().plan(ast));
+        GroupByPlan groupBy = assertInstanceOf(GroupByPlan.class, project.input());
+
+        assertEquals(List.of(
+                new AggregateAst(AggregateFunction.COUNT, new ColumnAst("age")),
+                new AggregateAst(AggregateFunction.COUNT, new ColumnAst("age"), true)),
+                groupBy.aggregates());
+    }
+
+    @Test void rejectsInvalidDistinctAggregateArguments() {
+        for (String sql : List.of("SELECT COUNT(DISTINCT *) FROM data",
+                "SELECT SUM(DISTINCT *) FROM data", "SELECT COUNT(DISTINCT age, city) FROM data",
+                "SELECT SUM(DISTINCT COUNT(age)) FROM data")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new JSqlParserAdapter().parse(sql), sql);
+        }
+    }
+
+    @Test
+    void rejectsAggregateInsideIsNullInWhere() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new JSqlParserAdapter().parse(
+                        "SELECT * FROM data WHERE MIN(age) IS NULL"
+                )
+        );
+    }
+
+    @Test void parsesAndPlansTransactionCommandsInAnyCaseWithOptionalSemicolon() {
+        JSqlParserAdapter parser = new JSqlParserAdapter();
+        for (TransactionCommand command : TransactionCommand.values()) {
+            String name = command.name();
+            for (String sql : List.of(name, name.toLowerCase(), name.charAt(0) + name.substring(1).toLowerCase(),
+                    name + ";", name.toLowerCase() + " ;")) {
+                var ast = parser.parse(sql);
+                assertEquals(new TransactionAst(command), ast, sql);
+                assertEquals(new TransactionPlan(command), new SimplePlanner().plan(ast, new Database()), sql);
+            }
+        }
+    }
+
+    @Test void beginLookalikesAreNotBegin() {
+        JSqlParserAdapter parser = new JSqlParserAdapter();
+        assertThrows(IllegalArgumentException.class, () -> parser.parse("BEGIN WORK"));
+        assertInstanceOf(SelectAst.class, parser.parse("SELECT begin_x FROM data"));
+        assertInstanceOf(SelectAst.class, parser.parse("SELECT * FROM begin_x"));
+    }
+
+    @Test void rejectsRollbackFormsAsNotSupported() {
+        JSqlParserAdapter parser = new JSqlParserAdapter();
+        for (String sql : List.of("ROLLBACK WORK", "ROLLBACK TO SAVEPOINT s", "ROLLBACK FORCE 'x'")) {
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> parser.parse(sql), sql);
+            assertTrue(error.getMessage().endsWith("is not supported"), sql);
+            assertFalse(error.getMessage().startsWith("Invalid SQL"), sql);
+        }
     }
 }
