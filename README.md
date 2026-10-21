@@ -61,6 +61,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - ORDER BY with multiple sort keys and ASC/DESC
 - GROUP BY with COUNT, SUM, AVG, MIN, and MAX; HAVING filters groups
 - Transaction logging: BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE changes, then COMMIT appends a committed record to an in-memory log, or ROLLBACK undoes the changes and logs nothing; changes outside a transaction are not logged; a second BEGIN, savepoints, and other transaction forms error
+- DISTINCT arguments in COUNT, SUM, AVG, MIN, and MAX (for example, COUNT(DISTINCT city)); NULL values are ignored
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong
 

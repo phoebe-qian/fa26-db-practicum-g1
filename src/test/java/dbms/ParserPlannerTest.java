@@ -332,6 +332,27 @@ class ParserPlannerTest {
                 groupBy.aggregates());
     }
 
+    @Test void plansOrdinaryAndDistinctAggregatesSeparately() {
+        var ast = new JSqlParserAdapter().parse(
+                "SELECT COUNT(age), COUNT(DISTINCT age) FROM data");
+        ProjectPlan project = assertInstanceOf(ProjectPlan.class, new SimplePlanner().plan(ast));
+        GroupByPlan groupBy = assertInstanceOf(GroupByPlan.class, project.input());
+
+        assertEquals(List.of(
+                new AggregateAst(AggregateFunction.COUNT, new ColumnAst("age")),
+                new AggregateAst(AggregateFunction.COUNT, new ColumnAst("age"), true)),
+                groupBy.aggregates());
+    }
+
+    @Test void rejectsInvalidDistinctAggregateArguments() {
+        for (String sql : List.of("SELECT COUNT(DISTINCT *) FROM data",
+                "SELECT SUM(DISTINCT *) FROM data", "SELECT COUNT(DISTINCT age, city) FROM data",
+                "SELECT SUM(DISTINCT COUNT(age)) FROM data")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new JSqlParserAdapter().parse(sql), sql);
+        }
+    }
+
     @Test
     void rejectsAggregateInsideIsNullInWhere() {
         assertThrows(
