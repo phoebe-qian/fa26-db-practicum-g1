@@ -14,6 +14,7 @@ import net.sf.jsqlparser.expression.StringValue;
 import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
 import net.sf.jsqlparser.expression.operators.conditional.OrExpression;
 import net.sf.jsqlparser.expression.operators.relational.*;
+import net.sf.jsqlparser.expression.Function;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.schema.Table;
@@ -39,6 +40,7 @@ import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Locale;
 
 public final class JSqlParserAdapter implements SqlParser {
     private static final Map<Class<? extends Expression>, BinaryOperator> COMPARISONS = Map.of(
@@ -86,8 +88,13 @@ public final class JSqlParserAdapter implements SqlParser {
             if (!(plain.getFromItem() instanceof Table table)) {
                 throw unsupported("SELECT must read from one named table");
             }
-            if (plain.getJoins() != null || plain.getGroupBy() != null || plain.getHaving() != null) {
-                throw unsupported("Joins, grouping, and HAVING are not supported");
+            if (plain.getJoins() != null) {
+                throw unsupported("Joins are not supported");
+            }
+            if (plain.getGroupBy() != null && (plain.getGroupBy().isMysqlWithRollup()
+                    || (plain.getGroupBy().getGroupingSets() != null
+                    && !plain.getGroupBy().getGroupingSets().isEmpty()))) {
+                throw unsupported("GROUPING SETS and ROLLUP are not supported");
             }
             if (explain && (plain.getOrderByElements() != null || plain.getLimit() != null)) {
                 throw unsupported("Only EXPLAIN SELECT without ORDER BY or LIMIT is supported");
@@ -106,6 +113,23 @@ public final class JSqlParserAdapter implements SqlParser {
                 Expression expression = item.getExpression();
                 selections.add(expression instanceof AllColumns ? new ColumnAst("*") : expression(expression));
             }
+            List<ExpressionAst> groupBy = new ArrayList<>();
+            if (plain.getGroupBy() != null && plain.getGroupBy().getGroupByExpressionList() != null) {
+                for (Object item : plain.getGroupBy().getGroupByExpressionList()) {
+                    if (!(item instanceof Expression groupExpression)) {
+                        throw unsupported("Unsupported GROUP BY expression");
+                    }
+                    groupBy.add(expression(groupExpression));
+                }
+            }
+
+            Optional<ExpressionAst> where = Optional.ofNullable(plain.getWhere()).map(this::expression);
+            if (where.isPresent() && containsAggregate(where.get())) {
+                throw unsupported("Aggregate functions are not allowed in WHERE");
+            }
+            if (groupBy.stream().anyMatch(this::containsAggregate)) {
+                throw unsupported("Aggregate functions are not allowed in GROUP BY");
+            }
             List<OrderByAst> orderBy = new ArrayList<>();
             if (plain.getOrderByElements() != null) {
                 for (OrderByElement item : plain.getOrderByElements()) {
@@ -115,11 +139,11 @@ public final class JSqlParserAdapter implements SqlParser {
                     ));
                 }
             }
+            Optional<ExpressionAst> having = Optional.ofNullable(plain.getHaving()).map(this::expression);
             SelectAst query = new SelectAst(table.getName(), selections,
-                    Optional.ofNullable(plain.getWhere()).map(this::expression),
-                    orderBy,
+                    where, orderBy,
                     Optional.ofNullable(plain.getLimit()).map(this::limit),
-                    plain.getDistinct() != null);
+                    plain.getDistinct() != null, groupBy, having);
             return explain ? new ExplainAst(query) : query;
         } catch (JSQLParserException e) {
             throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
@@ -134,6 +158,7 @@ public final class JSqlParserAdapter implements SqlParser {
         if (expression instanceof LongValue value) return new LiteralAst(value.getValue());
         if (expression instanceof DoubleValue value) return new LiteralAst(value.getValue());
         if (expression instanceof StringValue value) return new LiteralAst(value.getValue());
+        if (expression instanceof Function function) return aggregate(function);
         if (expression instanceof BooleanValue value) return new LiteralAst(value.getValue());
         if (expression instanceof NullValue) return new LiteralAst(dbms.data.NullValue.INSTANCE);
         if (expression instanceof NotExpression not) return new NotExpressionAst(expression(not.getExpression()));
@@ -143,29 +168,25 @@ public final class JSqlParserAdapter implements SqlParser {
         if (expression instanceof AndExpression and) return booleanExpression(and, BooleanOperator.AND);
         if (expression instanceof OrExpression or) return booleanExpression(or, BooleanOperator.OR);
         if (expression instanceof IsNullExpression isNull) return new IsNullAst(expression(isNull.getLeftExpression()), isNull.isNot());
-        if (expression instanceof EqualsTo binary) return binary(binary, BinaryOperator.EQUAL);
-        if (expression instanceof NotEqualsTo binary) return binary(binary, BinaryOperator.NOT_EQUAL);
-        if (expression instanceof GreaterThan binary) return binary(binary, BinaryOperator.GREATER_THAN);
-        if (expression instanceof GreaterThanEquals binary) return binary(binary, BinaryOperator.GREATER_THAN_OR_EQUAL);
-        if (expression instanceof MinorThan binary) return binary(binary, BinaryOperator.LESS_THAN);
-        if (expression instanceof MinorThanEquals binary) return binary(binary, BinaryOperator.LESS_THAN_OR_EQUAL);
-        if (expression instanceof net.sf.jsqlparser.expression.NullValue) return new LiteralAst(dbms.data.NullValue.INSTANCE); // handles = NULL and != NULL
         throw unsupported("Unsupported expression: " + expression);
     }
 
     private InsertAst insert(Insert insert) {
         if (insert.getTable() == null
-            || !(insert.getSelect() instanceof net.sf.jsqlparser.statement.select.Values valuesClause)
-                || insert.isUseSet() || insert.isOnlyDefaultValues() || insert.isModifierIgnore()
-                || insert.isOverwrite() || insert.isUseDuplicate() || insert.getConflictAction() != null
-                || insert.getConflictTarget() != null || insert.getReturningClause() != null
-                || insert.getOutputClause() != null || insert.getOracleHint() != null
-                || insert.getPartitions() != null && !insert.getPartitions().isEmpty()
-                || insert.getWithItemsList() != null && !insert.getWithItemsList().isEmpty()
-                || insert.getDuplicateUpdateSets() != null && !insert.getDuplicateUpdateSets().isEmpty()
-                || insert.getSetUpdateSets() != null && !insert.getSetUpdateSets().isEmpty()) {
+                || !(insert.getSelect() instanceof net.sf.jsqlparser.statement.select.Values valuesClause)) {
             throw unsupported("Only INSERT INTO ... VALUES is supported");
         }
+        reject(insert.isOnlyDefaultValues(), "DEFAULT VALUES");
+        reject(insert.isModifierIgnore(), "INSERT IGNORE");
+        reject(insert.isOverwrite(), "INSERT OVERWRITE");
+        reject(insert.getConflictAction() != null || insert.getConflictTarget() != null, "ON CONFLICT");
+        reject(insert.getReturningClause() != null, "RETURNING");
+        reject(insert.getOutputClause() != null, "OUTPUT");
+        reject(insert.getOracleHint() != null, "an Oracle hint");
+        reject(present(insert.getPartitions()), "PARTITION");
+        reject(present(insert.getWithItemsList()), "WITH");
+        reject(present(insert.getDuplicateUpdateSets()), "ON DUPLICATE KEY UPDATE");
+        reject(present(insert.getSetUpdateSets()), "INSERT SET");
         List<?> parsedValues = valuesClause.getExpressions();
         List<List<?>> parsedRows = new ArrayList<>();
         if (parsedValues.stream().allMatch(ParenthesedExpressionList.class::isInstance)) {
@@ -190,15 +211,18 @@ public final class JSqlParserAdapter implements SqlParser {
     }
 
     private UpdateAst update(Update update) {
-        if (update.getTable() == null || update.getFromItem() != null || update.getJoins() != null
-                && !update.getJoins().isEmpty() || update.getStartJoins() != null
-                && !update.getStartJoins().isEmpty() || update.getLimit() != null
-                || update.getOrderByElements() != null && !update.getOrderByElements().isEmpty()
-                || update.getReturningClause() != null || update.getOutputClause() != null
-                || update.getWithItemsList() != null && !update.getWithItemsList().isEmpty()
-                || update.getPreferringClause() != null || update.getOracleHint() != null) {
+        if (update.getTable() == null) {
             throw unsupported("Only UPDATE table SET assignments with an optional WHERE is supported");
         }
+        reject(update.getFromItem() != null, "UPDATE FROM");
+        reject(present(update.getJoins()) || present(update.getStartJoins()), "JOIN");
+        reject(update.getLimit() != null, "LIMIT");
+        reject(present(update.getOrderByElements()), "ORDER BY");
+        reject(update.getReturningClause() != null, "RETURNING");
+        reject(update.getOutputClause() != null, "OUTPUT");
+        reject(present(update.getWithItemsList()), "WITH");
+        reject(update.getPreferringClause() != null, "PREFERRING");
+        reject(update.getOracleHint() != null, "an Oracle hint");
         List<AssignmentAst> assignments = new ArrayList<>();
         for (UpdateSet set : update.getUpdateSets()) {
             if (set.getColumns().size() != set.getValues().size()) {
@@ -215,16 +239,19 @@ public final class JSqlParserAdapter implements SqlParser {
     }
 
     private DeleteAst delete(Delete delete) {
-        if (delete.getTable() == null || delete.getTables() != null && delete.getTables().size() > 1
-                || delete.getUsingList() != null && !delete.getUsingList().isEmpty()
-                || delete.getJoins() != null && !delete.getJoins().isEmpty()
-                || delete.getLimit() != null || delete.getOrderByElements() != null
-                && !delete.getOrderByElements().isEmpty() || delete.getReturningClause() != null
-                || delete.getOutputClause() != null || delete.getWithItemsList() != null
-                && !delete.getWithItemsList().isEmpty() || delete.getPreferringClause() != null
-                || delete.getOracleHint() != null) {
+        if (delete.getTable() == null) {
             throw unsupported("Only DELETE FROM table with an optional WHERE is supported");
         }
+        reject(delete.getTables() != null && delete.getTables().size() > 1, "DELETE from multiple tables");
+        reject(present(delete.getUsingList()), "USING");
+        reject(present(delete.getJoins()), "JOIN");
+        reject(delete.getLimit() != null, "LIMIT");
+        reject(present(delete.getOrderByElements()), "ORDER BY");
+        reject(delete.getReturningClause() != null, "RETURNING");
+        reject(delete.getOutputClause() != null, "OUTPUT");
+        reject(present(delete.getWithItemsList()), "WITH");
+        reject(delete.getPreferringClause() != null, "PREFERRING");
+        reject(delete.getOracleHint() != null, "an Oracle hint");
         return new DeleteAst(delete.getTable().getName(),
                 Optional.ofNullable(delete.getWhere()).map(this::expression));
     }
@@ -244,6 +271,65 @@ public final class JSqlParserAdapter implements SqlParser {
         }
     }
 
+    private ExpressionAst aggregate(Function function) {
+        AggregateFunction aggregateFunction;
+        try {
+            aggregateFunction = AggregateFunction.valueOf(
+                    function.getName().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw unsupported("Unsupported function: " + function.getName());
+        }
+        ExpressionAst argument;
+        boolean countStar = function.getParameters() != null
+                && function.getParameters().size() == 1
+                && function.getParameters().get(0) instanceof AllColumns;
+        if (function.isAllColumns() || countStar) {
+            if (function.isDistinct()) {
+                throw unsupported("DISTINCT aggregate arguments cannot use *");
+            }
+            if (aggregateFunction != AggregateFunction.COUNT) {
+                throw unsupported("Only COUNT(*) may use *");
+            }
+            argument = new ColumnAst("*");
+        } else {
+            if (function.getParameters() == null
+                    || function.getParameters().size() != 1) {
+                throw unsupported(aggregateFunction + " requires exactly one argument");
+            }
+            argument = expression(function.getParameters().get(0));
+            if (containsAggregate(argument)) {
+                throw unsupported("Nested aggregate functions are not supported");
+            }
+
+            if (argument instanceof ColumnAst column && column.name().equals("*")) {
+                throw unsupported("Only COUNT(*) may use *");
+            }
+        }
+        return new AggregateAst(aggregateFunction, argument, function.isDistinct());
+    }
+
+    private boolean containsAggregate(ExpressionAst expression) {
+        if (expression instanceof AggregateAst) return true;
+
+        if (expression instanceof BinaryExpressionAst binary) {
+            return containsAggregate(binary.left()) || containsAggregate(binary.right());
+        }
+        if (expression instanceof BooleanExpressionAst bool) {
+            return containsAggregate(bool.left()) || containsAggregate(bool.right());
+        }
+        if (expression instanceof NotExpressionAst not) {
+            return containsAggregate(not.expression());
+        }
+        if (expression instanceof IsNullAst isNull) {
+            return containsAggregate(isNull.operand());
+        }
+        if (expression instanceof BetweenExpressionAst between) {
+            return containsAggregate(between.value()) || containsAggregate(between.low())
+                    || containsAggregate(between.high());
+        }
+        return false;
+    }
+  
     private AstNode createTable(CreateTable create) {
         if (create.isIfNotExists() || create.getSelect() != null || create.getIndexes() != null || create.getColumnDefinitions() == null) {
             throw unsupported("Only CREATE TABLE name (column type, ...) is supported");
@@ -289,6 +375,14 @@ public final class JSqlParserAdapter implements SqlParser {
                 expression(between.getBetweenExpressionStart()),
                 expression(between.getBetweenExpressionEnd()));
         return between.isNot() ? new NotExpressionAst(range) : range;
+    }
+
+    private void reject(boolean present, String clause) {
+        if (present) throw unsupported(clause + " is not supported");
+    }
+
+    private static boolean present(List<?> values) {
+        return values != null && !values.isEmpty();
     }
 
     private IllegalArgumentException unsupported(String message) {

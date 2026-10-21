@@ -18,6 +18,8 @@ import dbms.parser.ast.LiteralAst;
 import dbms.parser.ast.NotExpressionAst;
 import dbms.parser.ast.OrderByAst;
 import dbms.parser.ast.SelectAst;
+import dbms.parser.ast.AggregateAst;
+import dbms.parser.ast.AggregateFunction;
 import dbms.parser.ast.IsNullAst;
 import dbms.planner.SimplePlanner;
 import dbms.planner.plan.DistinctPlan;
@@ -28,6 +30,7 @@ import dbms.planner.plan.ScanPlan;
 import dbms.planner.plan.CreateTablePlan;
 import dbms.data.NullValue;
 import dbms.planner.plan.SortPlan;
+import dbms.planner.plan.GroupByPlan;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -305,6 +308,55 @@ class ParserPlannerTest {
                         new ColumnDefinitionAst("age", ColumnType.INTEGER)
                 ),
                 plan.columns()
+        );
+    }
+
+    @Test void parsesGroupByHavingAndPlansGrouping() {
+        SelectAst ast = assertInstanceOf(SelectAst.class, new JSqlParserAdapter().parse(
+                "SELECT city, COUNT(*) FROM data GROUP BY city HAVING COUNT(*) > 1"));
+
+        assertEquals(List.of(new ColumnAst("city")), ast.groupBy());
+        assertEquals(Optional.of(new BinaryExpressionAst(
+                new AggregateAst(AggregateFunction.COUNT, new ColumnAst("*")),
+                BinaryOperator.GREATER_THAN, new LiteralAst(1L))), ast.having());
+
+        ProjectPlan project = assertInstanceOf(ProjectPlan.class, new SimplePlanner().plan(ast));
+        FilterPlan having = assertInstanceOf(FilterPlan.class, project.input());
+        GroupByPlan groupBy = assertInstanceOf(GroupByPlan.class, having.input());
+
+        assertEquals(List.of(new ColumnAst("city")), groupBy.groupBy());
+        assertEquals(List.of(new AggregateAst(AggregateFunction.COUNT, new ColumnAst("*"))),
+                groupBy.aggregates());
+    }
+
+    @Test void plansOrdinaryAndDistinctAggregatesSeparately() {
+        var ast = new JSqlParserAdapter().parse(
+                "SELECT COUNT(age), COUNT(DISTINCT age) FROM data");
+        ProjectPlan project = assertInstanceOf(ProjectPlan.class, new SimplePlanner().plan(ast));
+        GroupByPlan groupBy = assertInstanceOf(GroupByPlan.class, project.input());
+
+        assertEquals(List.of(
+                new AggregateAst(AggregateFunction.COUNT, new ColumnAst("age")),
+                new AggregateAst(AggregateFunction.COUNT, new ColumnAst("age"), true)),
+                groupBy.aggregates());
+    }
+
+    @Test void rejectsInvalidDistinctAggregateArguments() {
+        for (String sql : List.of("SELECT COUNT(DISTINCT *) FROM data",
+                "SELECT SUM(DISTINCT *) FROM data", "SELECT COUNT(DISTINCT age, city) FROM data",
+                "SELECT SUM(DISTINCT COUNT(age)) FROM data")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> new JSqlParserAdapter().parse(sql), sql);
+        }
+    }
+
+    @Test
+    void rejectsAggregateInsideIsNullInWhere() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new JSqlParserAdapter().parse(
+                        "SELECT * FROM data WHERE MIN(age) IS NULL"
+                )
         );
     }
 }
