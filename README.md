@@ -55,27 +55,34 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 ### Currently supported
 
-- Load one CSV as table data
+**Tables**
+
+- Load one CSV as table `data`
 - Export a table to CSV from the GUI or with the `EXPORT` REPL command
-- CREATE TABLE name (col type, ...) registers a new empty table that can be queried; types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, TEXT/VARCHAR, and INSERT and UPDATE reject a value that does not match the column type
-- SELECT columns or *
-- SELECT DISTINCT columns or *
-- FROM one table
-- WHERE with a single comparison (= != > >= < <=); NULL makes the comparison unknown and the row is dropped
-- Boolean WHERE (AND/OR/NOT, BETWEEN); NULL is unknown
-- Unknown table and column names error before the query runs, on empty and non-empty tables
-- LIMIT n (first n rows)
-- EXPLAIN SELECT returns the plan without executing the query, one step per line, with the cost of the scan or index lookup
+- `CREATE TABLE name (col type, ...)` registers a new empty table. Types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, and TEXT/VARCHAR. INSERT and UPDATE reject a value that does not match the column type
 - INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
-- ORDER BY with multiple sort keys and ASC/DESC
-- An ordered index per column for one WHERE clause that is `=`, a range, or `BETWEEN`. `AND` uses the cheapest such clause and filters the rest. `OR`, `NOT`, and `<>` scan
-- The planner prices a full scan against an index lookup and runs the cheaper plan. `--index none` forces the scan
-- GROUP BY with COUNT, SUM, AVG, MIN, and MAX; HAVING filters groups
-- Transaction logging: BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE changes, then COMMIT appends a committed record to an in-memory log, or ROLLBACK undoes the changes and logs nothing; changes outside a transaction are not logged; a second BEGIN, savepoints, and other transaction forms error
-- DISTINCT arguments in COUNT, SUM, AVG, MIN, and MAX (for example, COUNT(DISTINCT city)); NULL values are ignored
+- Transactions: BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE, then COMMIT appends a committed record to an in-memory log, or ROLLBACK undoes the changes and logs nothing. Changes outside a transaction are not logged. A second BEGIN, savepoints, and other transaction forms error
+
+**Queries**
+
+- SELECT columns or `*`, and SELECT DISTINCT
+- FROM one table, or an inner equi-join of two named tables: `SELECT ... FROM a JOIN b ON a.x = b.y`. Other joins are rejected
+- WHERE with one comparison (`= != > >= < <=`) or a boolean expression (AND/OR/NOT, BETWEEN). NULL makes a comparison unknown and the row is dropped
+- Unknown table and column names error before the query runs
+- ORDER BY with multiple keys and ASC/DESC
+- GROUP BY with COUNT, SUM, AVG, MIN, and MAX, including DISTINCT arguments such as COUNT(DISTINCT city). NULL values are ignored. HAVING filters groups
+- LIMIT n (the first n rows)
+- A clause this list does not name is an error
+
+**Plans**
+
+- One ordered index per column. It can serve one WHERE clause that is `=`, a range, or BETWEEN. AND uses the cheapest such clause and filters the rest. OR, NOT, and `<>` scan
+- The planner prices a full scan against an index lookup and runs the cheaper plan. The weights are PostgreSQL's, rescaled so a row costs 1. `--index none` forces the scan
+- EXPLAIN SELECT returns the plan without running the query, one step per line, with that estimated cost
+
+**REPL**
+
 - Line-oriented REPL
-- Unsupported clauses below error instead of running wrong
-- Inner equi-join of two named tables: `SELECT ... FROM a JOIN b ON a.x = b.y` (other joins are rejected)
 
 ### To-be supported
 
