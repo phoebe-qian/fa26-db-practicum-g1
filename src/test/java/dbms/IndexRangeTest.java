@@ -5,6 +5,7 @@ import dbms.evaluator.SimpleEvaluator;
 import dbms.parser.JSqlParserAdapter;
 import dbms.parser.ast.AstNode;
 import dbms.planner.CostBasedPlanner;
+import dbms.planner.SimplePlanner;
 import dbms.planner.plan.*;
 import org.junit.jupiter.api.Test;
 
@@ -22,7 +23,14 @@ class IndexRangeTest {
         for (long i = 0; i < 10_000; i++) rows.add(new Row(List.of(i, "c" + (i % 50), 18 + (i % 63))));
         Database database = new Database();
         database.addTable("data", new Table(List.of(new Column("id"), new Column("city"), new Column("age")), rows));
+        createIndex(database, "CREATE INDEX id_idx ON data (id)");
+        createIndex(database, "CREATE INDEX city_idx ON data (city)");
+        createIndex(database, "CREATE INDEX age_idx ON data (age)");
         return database;
+    }
+
+    private static void createIndex(Database database, String sql) {
+        new SimpleEvaluator().evaluate(new SimplePlanner().plan(parse(sql), database), database);
     }
 
     private static AstNode parse(String sql) { return new JSqlParserAdapter().parse(sql); }
@@ -103,6 +111,9 @@ class IndexRangeTest {
         if (withNulls) rows.add(new Row(List.of(8L, NullValue.INSTANCE, NullValue.INSTANCE)));
         Database database = new Database();
         database.addTable("data", new Table(List.of(new Column("id"), new Column("age"), new Column("name")), rows));
+        createIndex(database, "CREATE INDEX id_idx ON data (id)");
+        createIndex(database, "CREATE INDEX age_idx ON data (age)");
+        createIndex(database, "CREATE INDEX name_idx ON data (name)");
         return database;
     }
 

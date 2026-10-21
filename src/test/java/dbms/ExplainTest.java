@@ -28,8 +28,8 @@ class ExplainTest {
 
         assertEquals(List.of(new Column("plan")), result.schema());
         assertEquals(List.of(
-                new Row(List.of("Scan data: cost 2")),
-                new Row(List.of("Filter age > 21: cost 2.5")),
+                new Row(List.of("Scan data: est cost 2 rows")),
+                new Row(List.of("Filter age > 21: est cost 2.5 rows")),
                 new Row(List.of("Project: name"))), result.rows());
         assertEquals(List.of(new Row(List.of("Ada"))), evaluator.evaluate(planner.plan(parser.parse(
                 "SELECT name FROM data WHERE age > 21")), database).rows());
@@ -52,8 +52,8 @@ class ExplainTest {
                 () -> evaluator.evaluate(planner.plan(parser.parse(query)), database));
         Table priced = evaluator.evaluate(planner.plan(parser.parse("EXPLAIN " + query)), database);
         assertEquals(List.of(
-                new Row(List.of("Scan data: cost 1")),
-                new Row(List.of("Filter age > 21: cost 1.25")),
+                new Row(List.of("Scan data: est cost 1 rows")),
+                new Row(List.of("Filter age > 21: est cost 1.25 rows")),
                 new Row(List.of("Project: name"))), priced.rows());
     }
 

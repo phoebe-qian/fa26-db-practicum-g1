@@ -40,8 +40,8 @@ public final class SimpleEvaluator implements Evaluator {
         if (plan instanceof LimitPlan limit) return limit(limit, database);
         if (plan instanceof TransactionPlan transaction) return transaction(transaction, database);
         // These plans are the changes a transaction logs.
-        if (plan instanceof CreateTablePlan || plan instanceof InsertPlan
-                || plan instanceof UpdatePlan || plan instanceof DeletePlan) {
+        if (plan instanceof CreateTablePlan || plan instanceof CreateIndexPlan || plan instanceof DropIndexPlan
+                || plan instanceof InsertPlan || plan instanceof UpdatePlan || plan instanceof DeletePlan) {
             Table changed = change(plan, database);
             database.recordChange(plan.toString());
             return changed;
@@ -51,6 +51,8 @@ public final class SimpleEvaluator implements Evaluator {
 
     private Table change(Plan plan, Database database) {
         if (plan instanceof CreateTablePlan create) return createTable(create, database);
+        if (plan instanceof CreateIndexPlan create) return createIndex(create, database);
+        if (plan instanceof DropIndexPlan drop) return dropIndex(drop, database);
         if (plan instanceof InsertPlan insert) return insert(insert, database);
         if (plan instanceof UpdatePlan update) return update(update, database);
         return delete((DeletePlan) plan, database);
@@ -152,7 +154,7 @@ public final class SimpleEvaluator implements Evaluator {
 
     private Table indexScan(IndexScanPlan plan, Database database) {
         Table table = database.table(plan.tableName());
-        List<Row> rows = database.index(plan.tableName(), plan.column())
+        List<Row> rows = database.index(plan.tableName(), plan.column()).orElseThrow()
                 .range(plan.low(), plan.lowInclusive(), plan.high(), plan.highInclusive())
                 .stream().map(table.rows()::get).toList();
         return new Table(table.schema(), rows);
@@ -352,6 +354,21 @@ public final class SimpleEvaluator implements Evaluator {
         if (expression instanceof LiteralAst literal) return new Column(String.valueOf(literal.value()));
 
         throw new UnsupportedOperationException("Only columns, literals, and aggregate functions can be projected");
+    }
+
+    private Table createIndex(CreateIndexPlan plan, Database database) {
+        database.createIndex(plan.name(), plan.tableName(), plan.column());
+        return indexStatus(plan.name(), plan.column());
+    }
+
+    private Table dropIndex(DropIndexPlan plan, Database database) {
+        return indexStatus(plan.name(), database.dropIndex(plan.name()));
+    }
+
+    /** One row naming the index and the column, so the REPL does not print the data table. */
+    private Table indexStatus(String name, String column) {
+        return new Table(List.of(new Column("index", ColumnType.TEXT), new Column("column", ColumnType.TEXT)),
+                List.of(new Row(List.of(name, column))));
     }
 
     private Table createTable(CreateTablePlan plan, Database database) {

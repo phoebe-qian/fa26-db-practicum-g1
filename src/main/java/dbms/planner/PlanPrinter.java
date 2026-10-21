@@ -24,8 +24,12 @@ import dbms.planner.plan.ProjectPlan;
 import dbms.planner.plan.ScanPlan;
 import dbms.planner.plan.SortPlan;
 
+import java.math.RoundingMode;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.stream.Collectors;
 
 /** One readable line per plan step, leaf first. */
@@ -95,7 +99,7 @@ public final class PlanPrinter {
 
     private static void add(List<String> lines, String text, Plan priced, Database database) {
         if (priced != null && database != null && tableExists(priced, database)) {
-            text = text + ": cost " + formatCost(new CostBasedPlanner().cost(priced, database));
+            text = text + ": est cost " + formatCost(new CostBasedPlanner().cost(priced, database)) + " rows";
         }
         lines.add(text);
     }
@@ -114,9 +118,11 @@ public final class PlanPrinter {
         return null;
     }
 
+    /** Groups thousands and keeps at most two decimal places. A whole number stays whole. */
     private static String formatCost(double cost) {
-        if (cost == Math.rint(cost) && !Double.isInfinite(cost)) return Long.toString((long) cost);
-        return Double.toString(cost);
+        DecimalFormat format = new DecimalFormat("#,##0.##", DecimalFormatSymbols.getInstance(Locale.US));
+        format.setRoundingMode(RoundingMode.HALF_UP);
+        return format.format(cost);
     }
 
     private static String expression(ExpressionAst expression) {

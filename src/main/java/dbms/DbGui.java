@@ -3,7 +3,6 @@ package dbms;
 import dbms.data.CsvLoader;
 import dbms.data.CsvExporter;
 import dbms.data.Database;
-import dbms.data.IndexMode;
 import dbms.data.NullValue;
 import dbms.data.Row;
 import dbms.data.Table;
@@ -31,9 +30,9 @@ public final class DbGui extends JFrame {
     private final JTextArea sqlArea = new JTextArea(4, 60);
     private final JTextArea history = new JTextArea();
 
-    public DbGui(Path csvPath, IndexMode indexMode) throws IOException {
+    public DbGui(Path csvPath) throws IOException {
         super("Mini DB Demo");
-        database = new Database(indexMode);
+        database = new Database();
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setSize(1000, 700);
         setLocationRelativeTo(null);
@@ -155,7 +154,7 @@ public final class DbGui extends JFrame {
                 database.addTable(tableName, loaded);
             }
             appendHistory("Loaded CSV from " + csvPath + " into table '" + tableName + "'.");
-        } catch (IOException ex) {
+        } catch (IOException | RuntimeException ex) {
             appendHistory("Error: " + ex.getMessage());
         }
     }

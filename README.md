@@ -20,8 +20,6 @@ Window:
 mvn -q exec:java -Dexec.args="--gui --csv data/sample.csv"
 ```
 
-`--index lazy` is the default: a column's index is built on its first lookup. `--index all` builds every index when the table is loaded. `--index none` always scans.
-
 In the GUI, select **Export table to CSV** and choose the table and destination file. In the terminal REPL, use `EXPORT <table> TO <csv-path>`; quote paths containing spaces:
 
 ```
@@ -65,13 +63,15 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - Boolean WHERE (AND/OR/NOT, BETWEEN); NULL is unknown
 - Unknown table and column names error before the query runs, on empty and non-empty tables
 - LIMIT n (first n rows)
-- EXPLAIN SELECT returns the plan without executing the query, one step per line, with the cost of the scan or index lookup
+- EXPLAIN SELECT returns the plan without executing the query, one step per line, with the estimated cost in rows of the scan or index lookup
 - INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
 - ORDER BY with multiple sort keys and ASC/DESC
-- An ordered index per column for one WHERE clause that is `=`, a range, or `BETWEEN`. `AND` uses the cheapest such clause and filters the rest. `OR`, `NOT`, and `<>` scan
-- The planner prices a full scan against an index lookup and runs the cheaper plan. `--index none` forces the scan
+- CREATE INDEX name ON table (column) stores the index name and column and builds the ordered index immediately. One column per index. A second index on the same column is an error. DROP INDEX name removes it. Loading a CSV creates no indexes. A column with mixed types or a non-finite number such as NaN cannot be indexed
+- INSERT, UPDATE, and DELETE keep the index definition and rebuild the tree. A write that leaves an indexed column unordered fails and keeps the previous rows. ROLLBACK restores the definitions as well as the rows
+- A single-table WHERE uses an index only when that column has one, for `=`, a range, or `BETWEEN`. `AND` uses the cheapest such clause and filters the rest. `OR`, `NOT`, and `<>` scan
+- The planner prices a full scan against an index lookup and runs the cheaper plan
 - GROUP BY with COUNT, SUM, AVG, MIN, and MAX; HAVING filters groups
-- Transaction logging: BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE changes, then COMMIT appends a committed record to an in-memory log, or ROLLBACK undoes the changes and logs nothing; changes outside a transaction are not logged; a second BEGIN, savepoints, and other transaction forms error
+- Transaction logging: BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE/CREATE INDEX/DROP INDEX changes, then COMMIT appends a committed record to an in-memory log, or ROLLBACK undoes the changes and logs nothing; changes outside a transaction are not logged; a second BEGIN, savepoints, and other transaction forms error
 - DISTINCT arguments in COUNT, SUM, AVG, MIN, and MAX (for example, COUNT(DISTINCT city)); NULL values are ignored
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong
@@ -85,7 +85,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 - Subqueries, grouping sets/ROLLUP, windows
 - UNION, arithmetic, LIKE/IN
-- DDL other than CREATE TABLE
+- DDL other than CREATE TABLE, CREATE INDEX, and DROP INDEX
 - CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
 - DDL
 - Persistence, optimizer
