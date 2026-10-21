@@ -4,6 +4,7 @@ import dbms.data.*;
 import dbms.parser.ast.AssignmentAst;
 import dbms.parser.ast.ColumnAst;
 import dbms.parser.ast.ExpressionAst;
+import dbms.planner.PlanPrinter;
 import dbms.planner.plan.*;
 import dbms.parser.ast.OrderByAst;
 import dbms.parser.ast.AggregateAst;
@@ -26,7 +27,7 @@ public final class SimpleEvaluator implements Evaluator {
     @Override public Table evaluate(Plan plan, Database database) {
         if (plan instanceof ExplainPlan explain) {
             return new Table(List.of(new Column("plan", ColumnType.TEXT)),
-                    List.of(new Row(List.of(explain.input().toString()))));
+                    PlanPrinter.lines(explain.input()).stream().map(line -> new Row(List.of(line))).toList());
         }
         if (plan instanceof ScanPlan scan) return database.table(scan.tableName());
         if (plan instanceof IndexScanPlan scan) return indexScan(scan, database);

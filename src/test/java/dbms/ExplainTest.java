@@ -27,10 +27,10 @@ class ExplainTest {
                 "EXPLAIN SELECT name FROM data WHERE age > 21;")), database);
 
         assertEquals(List.of(new Column("plan")), result.schema());
-        assertEquals(List.of(new Row(List.of(
-                "ProjectPlan[input=FilterPlan[input=ScanPlan[tableName=data], predicate="
-                        + "BinaryExpressionAst[left=ColumnAst[name=age], operator=GREATER_THAN, "
-                        + "right=LiteralAst[value=21]]], expressions=[ColumnAst[name=name]]]"))), result.rows());
+        assertEquals(List.of(
+                new Row(List.of("Scan data")),
+                new Row(List.of("Filter age > 21")),
+                new Row(List.of("Project name"))), result.rows());
         assertEquals(List.of(new Row(List.of("Ada"))), evaluator.evaluate(planner.plan(parser.parse(
                 "SELECT name FROM data WHERE age > 21")), database).rows());
     }
@@ -41,8 +41,10 @@ class ExplainTest {
         assertThrows(IllegalArgumentException.class,
                 () -> evaluator.evaluate(planner.plan(parser.parse(query)), database));
         Table result = evaluator.evaluate(planner.plan(parser.parse("EXPLAIN " + query)), database);
-        assertEquals(1, result.rows().size());
-        assertTrue(result.toString().contains("ScanPlan[tableName=data]"));
+        assertEquals(List.of(
+                new Row(List.of("Scan data")),
+                new Row(List.of("Filter age > 21")),
+                new Row(List.of("Project name"))), result.rows());
 
         database.addTable("data", new Table(List.of(new Column("name"), new Column("age")),
                 List.of(new Row(List.of("Ada", "not a number")))));
@@ -54,7 +56,8 @@ class ExplainTest {
     @Test void explainsDistinctAndRejectsUnsupportedQueriesAndOptions() {
         Table result = evaluator.evaluate(planner.plan(parser.parse(
                 "EXPLAIN SELECT DISTINCT name FROM data")), new Database());
-        assertTrue(result.toString().contains("DistinctPlan[input=ProjectPlan["));
+        assertTrue(result.toString().contains("Project name"));
+        assertTrue(result.toString().contains("Distinct"));
         for (String sql : List.of("EXPLAIN SELECT * FROM data LIMIT 1",
                 "EXPLAIN SELECT * FROM data ORDER BY age", "EXPLAIN SELECT * FROM data JOIN other ON data.age = other.age",
                 "EXPLAIN ANALYZE SELECT * FROM data")) {
