@@ -17,7 +17,7 @@ mvn -q exec:java -Dexec.args="--csv data/sample-5-ppl.csv"
 Window:
 
 ```
-mvn -q exec:java -Dexec.args="--gui --csv data/sample.csv"
+mvn -q exec:java -Dexec.args="--gui --csv data/sample-5-ppl.csv"
 ```
 
 In the GUI, select **Export table to CSV** and choose the table and destination file. In the terminal REPL, use `EXPORT <table> TO <csv-path>`; quote paths containing spaces:
@@ -84,8 +84,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - UNION, arithmetic, LIKE/IN
 - DDL other than CREATE TABLE
 - CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
-- DDL
-- Persistence, optimizer
+- Persistence
 
 ## Sample datasets
 
