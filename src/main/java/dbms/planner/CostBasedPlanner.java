@@ -1,7 +1,9 @@
 package dbms.planner;
 
+import dbms.data.Column;
 import dbms.data.ColumnIndex;
 import dbms.data.Database;
+import dbms.data.Table;
 import dbms.parser.ast.AstNode;
 import dbms.parser.ast.BetweenExpressionAst;
 import dbms.parser.ast.BinaryExpressionAst;
@@ -11,22 +13,30 @@ import dbms.parser.ast.BooleanOperator;
 import dbms.parser.ast.ColumnAst;
 import dbms.parser.ast.ExplainAst;
 import dbms.parser.ast.ExpressionAst;
+import dbms.parser.ast.IsNullAst;
 import dbms.parser.ast.LiteralAst;
+import dbms.parser.ast.NotExpressionAst;
 import dbms.parser.ast.SelectAst;
 import dbms.planner.plan.ExplainPlan;
 import dbms.planner.plan.FilterPlan;
 import dbms.planner.plan.IndexScanPlan;
+import dbms.planner.plan.JoinCandidate;
+import dbms.planner.plan.JoinMethod;
+import dbms.planner.plan.JoinPlan;
 import dbms.planner.plan.Plan;
 import dbms.planner.plan.ScanPlan;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Prices a full scan against an index lookup and keeps the cheaper one, then sorts, projects, and limits
- * the way {@link SimplePlanner} does. The weights mirror PostgreSQL, rescaled so a row costs 1.
+ * the way {@link SimplePlanner} does. An equality join is priced as a nested loop, an index nested loop,
+ * and a hash join. The weights mirror PostgreSQL, rescaled so a row costs 1.
  * An index can serve one AND-ed clause (equality, a range, or BETWEEN); the other clauses filter the
  * fetched rows. An equality returns rows / distinct values. An index probe is one comparison per tree level.
  */
@@ -46,9 +56,8 @@ public final class CostBasedPlanner implements Planner {
     @Override public Plan plan(AstNode ast, Database database) {
         if (ast instanceof ExplainAst explain) return new ExplainPlan(plan(explain.query(), database));
         if (!(ast instanceof SelectAst select) || database == null) return scans.plan(ast, database);
-        // A join's WHERE can name both tables, so the single-table index choice does not apply.
-        if (select.join().isPresent()) return scans.plan(select, database);
         scans.validateNames(select, database);
+        if (select.join().isPresent()) return scans.finish(select, planJoin(select, database));
         return scans.finish(select, cheapest(accessPaths(select, database), database));
     }
 
@@ -171,6 +180,234 @@ public final class CostBasedPlanner implements Planner {
             default -> operator;
         };
     }
+
+    /**
+     * Pushes predicates that name one table onto that scan, then prices nested loop, index nested loop,
+     * and hash join. A predicate that names both tables stays above the join.
+     */
+    private Plan planJoin(SelectAst select, Database database) {
+        String leftName = select.tableName();
+        String rightName = select.join().orElseThrow().tableName();
+        Table leftTable = database.table(leftName);
+        Table rightTable = database.table(rightName);
+        List<ExpressionAst> leftClauses = new ArrayList<>();
+        List<ExpressionAst> rightClauses = new ArrayList<>();
+        List<ExpressionAst> above = new ArrayList<>();
+        if (select.where().isPresent()) {
+            for (ExpressionAst clause : clauses(select.where().get())) {
+                String side = clauseSide(clause, leftName, leftTable, rightName, rightTable);
+                if (leftName.equals(side)) leftClauses.add(clause);
+                else if (rightName.equals(side)) rightClauses.add(clause);
+                else above.add(clause);
+            }
+        }
+        Plan left = sidePlan(leftName, leftClauses);
+        Plan right = sidePlan(rightName, rightClauses);
+        ExpressionAst condition = select.join().orElseThrow().condition();
+        BinaryExpressionAst comparison = (BinaryExpressionAst) condition;
+        ColumnAst leftKey = keyFor(leftName, leftTable, rightTable, comparison);
+        ColumnAst rightKey = keyFor(rightName, rightTable, leftTable, comparison);
+        boolean equality = comparison.operator() == BinaryOperator.EQUAL && leftKey != null && rightKey != null;
+
+        List<Priced> priced = new ArrayList<>();
+        priced.add(nestedLoop(left, right, true, leftName, rightName, database));
+        priced.add(nestedLoop(left, right, false, leftName, rightName, database));
+        if (equality) {
+            if (database.index(rightName, rightKey.name()).isPresent()) {
+                priced.add(indexLoop(left, right, true, leftName, rightName, rightKey.name(), database));
+            }
+            if (database.index(leftName, leftKey.name()).isPresent()) {
+                priced.add(indexLoop(left, right, false, leftName, rightName, leftKey.name(), database));
+            }
+            priced.add(hashJoin(left, right, leftName, rightName, database));
+        }
+        Priced winner = cheapestJoin(priced);
+        List<JoinCandidate> candidates = priced.stream()
+                .map(candidate -> new JoinCandidate(candidate.label(), candidate.cost(), candidate == winner))
+                .toList();
+        Plan join = new JoinPlan(left, right, condition, winner.method(), winner.readLeftFirst(), candidates);
+        return above.isEmpty() ? join : new FilterPlan(join, and(above));
+    }
+
+    private Plan sidePlan(String tableName, List<ExpressionAst> pushed) {
+        Plan scan = new ScanPlan(tableName);
+        return pushed.isEmpty() ? scan : new FilterPlan(scan, and(pushed));
+    }
+
+    /** The table a clause belongs to, when every column it names is from that one table. */
+    private String clauseSide(ExpressionAst clause, String leftName, Table left, String rightName, Table right) {
+        Set<String> sides = new LinkedHashSet<>();
+        for (ColumnAst column : columnsIn(clause)) {
+            String side = columnSide(column, leftName, left, rightName, right);
+            if (side == null) return null;
+            sides.add(side);
+        }
+        if (sides.size() != 1) return null;
+        return sides.iterator().next();
+    }
+
+    private String columnSide(ColumnAst column, String leftName, Table left, String rightName, Table right) {
+        if (column.table() != null) {
+            if (column.table().equalsIgnoreCase(leftName)) return leftName;
+            if (column.table().equalsIgnoreCase(rightName)) return rightName;
+            return null;
+        }
+        boolean inLeft = hasColumn(left, column.name());
+        boolean inRight = hasColumn(right, column.name());
+        if (inLeft && !inRight) return leftName;
+        if (inRight && !inLeft) return rightName;
+        return null;
+    }
+
+    private boolean hasColumn(Table table, String name) {
+        for (Column column : table.schema()) {
+            if (column.name().equalsIgnoreCase(name)) return true;
+        }
+        return false;
+    }
+
+    private List<ColumnAst> columnsIn(ExpressionAst expression) {
+        List<ColumnAst> columns = new ArrayList<>();
+        collectColumns(expression, columns);
+        return columns;
+    }
+
+    private void collectColumns(ExpressionAst expression, List<ColumnAst> columns) {
+        if (expression instanceof ColumnAst column) columns.add(column);
+        else if (expression instanceof BinaryExpressionAst binary) {
+            collectColumns(binary.left(), columns);
+            collectColumns(binary.right(), columns);
+        } else if (expression instanceof BooleanExpressionAst bool) {
+            collectColumns(bool.left(), columns);
+            collectColumns(bool.right(), columns);
+        } else if (expression instanceof NotExpressionAst not) collectColumns(not.expression(), columns);
+        else if (expression instanceof IsNullAst isNull) collectColumns(isNull.operand(), columns);
+        else if (expression instanceof BetweenExpressionAst between) {
+            collectColumns(between.value(), columns);
+            collectColumns(between.low(), columns);
+            collectColumns(between.high(), columns);
+        }
+    }
+
+    /** The comparison's column that belongs to {@code tableName}, when the other column belongs to the other table. */
+    private ColumnAst keyFor(String tableName, Table table, Table other, BinaryExpressionAst comparison) {
+        boolean leftBinds = comparison.left() instanceof ColumnAst left && binds(left, tableName, table, other);
+        boolean rightBinds = comparison.right() instanceof ColumnAst right && binds(right, tableName, table, other);
+        if (leftBinds && !rightBinds) return (ColumnAst) comparison.left();
+        if (rightBinds && !leftBinds) return (ColumnAst) comparison.right();
+        return null;
+    }
+
+    private boolean binds(ColumnAst column, String tableName, Table table, Table other) {
+        if (column.table() != null) return column.table().equalsIgnoreCase(tableName);
+        return hasColumn(table, column.name()) && !hasColumn(other, column.name());
+    }
+
+    private Priced nestedLoop(Plan left, Plan right, boolean readLeftFirst, String leftName, String rightName,
+                              Database database) {
+        Plan outer = readLeftFirst ? left : right;
+        Plan inner = readLeftFirst ? right : left;
+        String outerName = readLeftFirst ? leftName : rightName;
+        String innerName = readLeftFirst ? rightName : leftName;
+        double cost = cost(outer, database) + card(outer, database) * cost(inner, database);
+        return new Priced(JoinMethod.NESTED_LOOP, readLeftFirst,
+                "Nested loop, read " + outerName + " then " + innerName, cost);
+    }
+
+    /** Inner side is the indexed table. {@code readLeftFirst} means the written left table is the outer. */
+    private Priced indexLoop(Plan left, Plan right, boolean readLeftFirst, String leftName, String rightName,
+                             String innerColumn, Database database) {
+        Plan outer = readLeftFirst ? left : right;
+        Plan inner = readLeftFirst ? right : left;
+        String outerName = readLeftFirst ? leftName : rightName;
+        String innerName = readLeftFirst ? rightName : leftName;
+        double tableRows = database.table(innerName).rows().size();
+        int distinct = database.index(innerName, innerColumn).orElseThrow().distinctValues();
+        double matches = distinct == 0 ? 0 : card(inner, database) / distinct;
+        double perOuter = indexProbe(tableRows) + matches;
+        if (inner instanceof FilterPlan) perOuter += matches * CPU_OPERATOR_COST;
+        double cost = cost(outer, database) + card(outer, database) * perOuter;
+        return new Priced(JoinMethod.INDEX_NESTED_LOOP, readLeftFirst,
+                "Index nested loop, read " + outerName + " then " + innerName, cost);
+    }
+
+    /** Builds on the smaller post-filter estimate. A tie builds the written left table. */
+    private Priced hashJoin(Plan left, Plan right, String leftName, String rightName, Database database) {
+        boolean buildLeft = card(left, database) <= card(right, database);
+        Plan build = buildLeft ? left : right;
+        Plan probe = buildLeft ? right : left;
+        double cost = cost(build, database) + cost(probe, database)
+                + CPU_OPERATOR_COST * (card(build, database) + card(probe, database));
+        String buildName = buildLeft ? leftName : rightName;
+        String probeName = buildLeft ? rightName : leftName;
+        return new Priced(JoinMethod.HASH, buildLeft,
+                "Hash join, build " + buildName + " then read " + probeName, cost);
+    }
+
+    /** Estimated rows after a single-table filter. An index supplies distinct or range selectivity; otherwise the table size. */
+    private double card(Plan side, Database database) {
+        ScanPlan scan = side instanceof ScanPlan plain ? plain : (ScanPlan) ((FilterPlan) side).input();
+        double rows = database.table(scan.tableName()).rows().size();
+        if (!(side instanceof FilterPlan filter)) return rows;
+        return rows * selectivity(scan.tableName(), filter.predicate(), database);
+    }
+
+    private double selectivity(String tableName, ExpressionAst predicate, Database database) {
+        double selectivity = 1;
+        for (ExpressionAst clause : clauses(predicate)) {
+            selectivity *= clauseSelectivity(tableName, clause, database);
+        }
+        return selectivity;
+    }
+
+    private double clauseSelectivity(String tableName, ExpressionAst clause, Database database) {
+        if (clause instanceof BetweenExpressionAst between && between.value() instanceof ColumnAst column
+                && between.low() instanceof LiteralAst low && between.high() instanceof LiteralAst high) {
+            Optional<ColumnIndex> index = indexed(tableName, column, database);
+            if (index.isPresent() && index.get().supports(low.value()) && index.get().supports(high.value())) {
+                return DEFAULT_RANGE_INEQ_SEL;
+            }
+            return 1;
+        }
+        if (!(clause instanceof BinaryExpressionAst comparison)) return 1;
+        ColumnAst column;
+        Object literal;
+        BinaryOperator operator = comparison.operator();
+        if (comparison.left() instanceof ColumnAst left && comparison.right() instanceof LiteralAst right) {
+            column = left;
+            literal = right.value();
+        } else if (comparison.left() instanceof LiteralAst left && comparison.right() instanceof ColumnAst right) {
+            column = right;
+            literal = left.value();
+            operator = flip(operator);
+        } else {
+            return 1;
+        }
+        if (column.table() != null && !column.table().equalsIgnoreCase(tableName)) return 1;
+        Optional<ColumnIndex> index = indexed(tableName, column, database);
+        if (index.isEmpty() || !index.get().supports(literal)) return 1;
+        if (operator == BinaryOperator.EQUAL) {
+            int distinct = index.get().distinctValues();
+            return distinct == 0 ? 0 : 1.0 / distinct;
+        }
+        if (operator == BinaryOperator.NOT_EQUAL) return 1;
+        return DEFAULT_INEQ_SEL;
+    }
+
+    private Optional<ColumnIndex> indexed(String tableName, ColumnAst column, Database database) {
+        if (column.table() != null && !column.table().equalsIgnoreCase(tableName)) return Optional.empty();
+        return database.index(tableName, column.name());
+    }
+
+    private Priced cheapestJoin(List<Priced> priced) {
+        Priced best = priced.get(0);
+        for (Priced candidate : priced) {
+            if (candidate.cost() < best.cost()) best = candidate;
+        }
+        return best;
+    }
+
+    private record Priced(JoinMethod method, boolean readLeftFirst, String label, double cost) { }
 
     // On a tie min() keeps the earlier path, and the filtered scan is listed first.
     private Plan cheapest(List<Plan> paths, Database database) {

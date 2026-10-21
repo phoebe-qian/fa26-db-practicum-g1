@@ -2,6 +2,7 @@ package dbms.evaluator;
 
 import dbms.data.*;
 import dbms.parser.ast.AssignmentAst;
+import dbms.parser.ast.BinaryExpressionAst;
 import dbms.parser.ast.ColumnAst;
 import dbms.parser.ast.ExpressionAst;
 import dbms.planner.PlanPrinter;
@@ -162,16 +163,21 @@ public final class SimpleEvaluator implements Evaluator {
 
     private Table filter(FilterPlan plan, Database database) {
         Table input = evaluate(plan.input(), database);
-        List<Row> rows = input.rows().stream().filter(row -> {
-            Object value = expressions.evaluate(plan.predicate(), row, input);
-            // WHERE keeps a row only when the predicate is TRUE; "unknown" (NULL) drops it.
-            if (NullValue.isNull(value)) return false;
+        return new Table(input.schema(), keep(plan.predicate(), input));
+    }
+
+    /** WHERE keeps a row only when the predicate is TRUE; "unknown" (NULL) drops it. */
+    private List<Row> keep(ExpressionAst predicate, Table input) {
+        List<Row> rows = new ArrayList<>();
+        for (Row row : input.rows()) {
+            Object value = expressions.evaluate(predicate, row, input);
+            if (NullValue.isNull(value)) continue;
             if (!(value instanceof Boolean result)) {
                 throw new IllegalArgumentException("WHERE expression must evaluate to boolean");
             }
-            return result;
-        }).toList();
-        return new Table(input.schema(), rows);
+            if (result) rows.add(row);
+        }
+        return rows;
     }
 
     private Table groupBy(GroupByPlan plan, Database database) {
@@ -383,33 +389,188 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table join(JoinPlan plan, Database database) {
+        return switch (plan.method()) {
+            case HASH -> hashJoin(plan, database);
+            case INDEX_NESTED_LOOP -> indexNestedLoop(plan, database);
+            case NESTED_LOOP -> nestedLoop(plan, database);
+        };
+    }
+
+    private Table nestedLoop(JoinPlan plan, Database database) {
         Table left = qualify(plan.left(), database);
         Table right = qualify(plan.right(), database);
-        List<Column> schema = new ArrayList<>(left.schema());
-        schema.addAll(right.schema());
-        Table shape = new Table(schema, List.of());
-
-        // Resolve the ON columns once against an all-NULL row, so a bad name fails even if a table is empty.
-        expressions.evaluate(plan.condition(),
-                new Row(Collections.nCopies(schema.size(), NullValue.INSTANCE)), shape);
-
+        Table shape = joinedShape(left.schema(), right.schema());
+        resolve(plan.condition(), shape);
+        Table outer = plan.readLeftFirst() ? left : right;
+        Table inner = plan.readLeftFirst() ? right : left;
         List<Row> rows = new ArrayList<>();
-        for (Row l : left.rows()) {
-            for (Row r : right.rows()) {
-                List<Object> values = new ArrayList<>(l.values());
-                values.addAll(r.values());
-                Row combined = new Row(values);
-                // Same rule as WHERE: only TRUE keeps the pair; unknown (NULL = NULL) drops it.
-                if (Boolean.TRUE.equals(expressions.evaluate(plan.condition(), combined, shape))) {
-                    rows.add(combined);
-                }
+        for (Row outerRow : outer.rows()) {
+            for (Row innerRow : inner.rows()) {
+                Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
+                if (matched(plan.condition(), combined, shape)) rows.add(combined);
             }
         }
-        return new Table(schema, rows);
+        return new Table(shape.schema(), rows);
+    }
+
+    private Table hashJoin(JoinPlan plan, Database database) {
+        Table left = qualify(plan.left(), database);
+        Table right = qualify(plan.right(), database);
+        Table shape = joinedShape(left.schema(), right.schema());
+        resolve(plan.condition(), shape);
+        Table build = plan.readLeftFirst() ? left : right;
+        Table probe = plan.readLeftFirst() ? right : left;
+        int buildKey = keyColumn(build, plan.condition());
+        int probeKey = keyColumn(probe, plan.condition());
+        Map<JoinKey, List<Row>> buckets = new LinkedHashMap<>();
+        for (Row row : build.rows()) {
+            Object key = row.valueAt(buildKey);
+            if (NullValue.isNull(key)) continue; // NULL never shares a bucket
+            buckets.computeIfAbsent(new JoinKey(key), ignored -> new ArrayList<>()).add(row);
+        }
+        List<Row> rows = new ArrayList<>();
+        for (Row row : probe.rows()) {
+            Object key = row.valueAt(probeKey);
+            if (NullValue.isNull(key)) continue;
+            for (Row match : buckets.getOrDefault(new JoinKey(key), List.of())) {
+                Row combined = written(plan.readLeftFirst(), match, row);
+                if (matched(plan.condition(), combined, shape)) rows.add(combined);
+            }
+        }
+        return new Table(shape.schema(), rows);
+    }
+
+    private Table indexNestedLoop(JoinPlan plan, Database database) {
+        Plan outerPlan = plan.readLeftFirst() ? plan.left() : plan.right();
+        Plan innerPlan = plan.readLeftFirst() ? plan.right() : plan.left();
+        Table outer = qualify(outerPlan, database);
+        String innerName = scannedTable(innerPlan);
+        Table innerRaw = database.table(innerName);
+        Table outerRaw = database.table(scannedTable(outerPlan));
+        String column = columnFor(innerName, innerRaw, outerRaw, plan.condition()).name();
+        ColumnIndex index = database.index(innerName, column).orElseThrow();
+        int outerKey = keyColumn(outer, plan.condition());
+        List<Column> innerSchema = qualifiedNames(innerRaw, innerName);
+        List<Column> leftSchema = plan.readLeftFirst() ? outer.schema() : innerSchema;
+        List<Column> rightSchema = plan.readLeftFirst() ? innerSchema : outer.schema();
+        Table shape = joinedShape(leftSchema, rightSchema);
+        resolve(plan.condition(), shape);
+        ExpressionAst residual = innerPlan instanceof FilterPlan filter ? filter.predicate() : null;
+        List<Row> rows = new ArrayList<>();
+        for (Row outerRow : outer.rows()) {
+            Object key = outerRow.valueAt(outerKey);
+            if (NullValue.isNull(key)) continue;
+            List<Row> found = index.range(key, true, key, true).stream().map(innerRaw.rows()::get).toList();
+            Table batch = new Table(innerRaw.schema(), found);
+            if (residual != null) batch = new Table(batch.schema(), keep(residual, batch));
+            for (Row innerRow : batch.qualifiedBy(innerName).rows()) {
+                Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
+                if (matched(plan.condition(), combined, shape)) rows.add(combined);
+            }
+        }
+        return new Table(shape.schema(), rows);
+    }
+
+    /** Same rename as {@link Table#qualifiedBy}, without copying the rows. */
+    private static List<Column> qualifiedNames(Table table, String tableName) {
+        return table.schema().stream()
+                .map(column -> new Column(tableName + "." + column.name(), column.type())).toList();
+    }
+
+    private static Table joinedShape(List<Column> left, List<Column> right) {
+        List<Column> schema = new ArrayList<>(left);
+        schema.addAll(right);
+        return new Table(schema, List.of());
+    }
+
+    /** A bad ON name fails even when a table is empty. */
+    private void resolve(ExpressionAst condition, Table shape) {
+        expressions.evaluate(condition, new Row(Collections.nCopies(shape.schema().size(), NullValue.INSTANCE)), shape);
+    }
+
+    private boolean matched(ExpressionAst condition, Row row, Table shape) {
+        return Boolean.TRUE.equals(expressions.evaluate(condition, row, shape));
+    }
+
+    /** Written order is left then right, whichever input was read first. */
+    private static Row written(boolean readLeftFirst, Row first, Row second) {
+        List<Object> values = new ArrayList<>();
+        if (readLeftFirst) {
+            values.addAll(first.values());
+            values.addAll(second.values());
+        } else {
+            values.addAll(second.values());
+            values.addAll(first.values());
+        }
+        return new Row(values);
+    }
+
+    private int keyColumn(Table qualifiedSide, ExpressionAst condition) {
+        BinaryExpressionAst comparison = (BinaryExpressionAst) condition;
+        Integer left = columnOn(qualifiedSide, comparison.left());
+        Integer right = columnOn(qualifiedSide, comparison.right());
+        if (left != null && right == null) return left;
+        if (right != null && left == null) return right;
+        throw new IllegalArgumentException("Join condition must name one column from each table");
+    }
+
+    private Integer columnOn(Table table, ExpressionAst expression) {
+        if (!(expression instanceof ColumnAst column)) return null;
+        try {
+            return table.columnIndex(column.table(), column.name());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private ColumnAst columnFor(String tableName, Table table, Table other, ExpressionAst condition) {
+        BinaryExpressionAst comparison = (BinaryExpressionAst) condition;
+        if (comparison.left() instanceof ColumnAst left && binds(left, tableName, table, other)) return left;
+        if (comparison.right() instanceof ColumnAst right && binds(right, tableName, table, other)) return right;
+        throw new IllegalArgumentException("Join column is not in table \"" + tableName + "\"");
+    }
+
+    private boolean binds(ColumnAst column, String tableName, Table table, Table other) {
+        if (column.table() != null) return column.table().equalsIgnoreCase(tableName);
+        return hasColumn(table, column.name()) && !hasColumn(other, column.name());
+    }
+
+    private boolean hasColumn(Table table, String name) {
+        try {
+            table.columnIndex(name);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private Table qualify(Plan side, Database database) {
         Table table = evaluate(side, database);
-        return side instanceof ScanPlan scan ? table.qualifiedBy(scan.tableName()) : table;
+        String name = scannedTable(side);
+        return name == null ? table : table.qualifiedBy(name);
+    }
+
+    /** Scan, index lookup, or a filter over either: the table whose columns get a qualifier. */
+    private static String scannedTable(Plan plan) {
+        if (plan instanceof ScanPlan scan) return scan.tableName();
+        if (plan instanceof IndexScanPlan scan) return scan.tableName();
+        if (plan instanceof FilterPlan filter) return scannedTable(filter.input());
+        return null;
+    }
+
+    /** Same equality WHERE uses, so 30 and 30.0 share a bucket. NULL is never a key. */
+    private static final class JoinKey {
+        private final Object value;
+
+        private JoinKey(Object value) { this.value = value; }
+
+        @Override public boolean equals(Object other) {
+            return other instanceof JoinKey key && Values.compare(value, key.value) == 0;
+        }
+
+        @Override public int hashCode() {
+            if (value instanceof Number) return new BigDecimal(value.toString()).stripTrailingZeros().hashCode();
+            return value.hashCode();
+        }
     }
 }

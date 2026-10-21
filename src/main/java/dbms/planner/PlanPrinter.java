@@ -17,6 +17,8 @@ import dbms.planner.plan.DistinctPlan;
 import dbms.planner.plan.FilterPlan;
 import dbms.planner.plan.GroupByPlan;
 import dbms.planner.plan.IndexScanPlan;
+import dbms.planner.plan.JoinCandidate;
+import dbms.planner.plan.JoinMethod;
 import dbms.planner.plan.JoinPlan;
 import dbms.planner.plan.LimitPlan;
 import dbms.planner.plan.Plan;
@@ -48,9 +50,16 @@ public final class PlanPrinter {
         } else if (plan instanceof IndexScanPlan scan) {
             add(lines, "IndexScan " + scan.tableName() + "." + scan.column() + " " + bounds(scan), plan, database);
         } else if (plan instanceof JoinPlan join) {
-            write(join.left(), lines, database);
-            write(join.right(), lines, database);
+            Plan first = join.readLeftFirst() ? join.left() : join.right();
+            Plan second = join.readLeftFirst() ? join.right() : join.left();
+            write(first, lines, database);
+            if (join.method() == JoinMethod.INDEX_NESTED_LOOP) writeProbe(second, join.condition(), lines);
+            else write(second, lines, database);
             lines.add("Join: " + expression(join.condition()));
+            for (JoinCandidate candidate : join.candidates()) {
+                lines.add(candidate.label() + ": est cost " + formatCost(candidate.cost()) + " rows"
+                        + (candidate.chosen() ? " (chosen)" : ""));
+            }
         } else if (plan instanceof FilterPlan filter) {
             write(filter.input(), lines, database);
             add(lines, "Filter " + expression(filter.predicate()), priceable(filter) ? filter : null, database);
@@ -88,6 +97,30 @@ public final class PlanPrinter {
         if (scan.low() != null) parts.add((scan.lowInclusive() ? ">= " : "> ") + literal(scan.low()));
         if (scan.high() != null) parts.add((scan.highInclusive() ? "<= " : "< ") + literal(scan.high()));
         return String.join(" AND ", parts);
+    }
+
+    /** The inner input of an index nested loop is one lookup per outer row, not a second full scan. */
+    private static void writeProbe(Plan inner, ExpressionAst condition, List<String> lines) {
+        Plan leaf = inner instanceof FilterPlan filter ? filter.input() : inner;
+        String table = tableName(leaf);
+        String column = columnForTable(condition, table);
+        if (column == null) {
+            lines.add("IndexScan " + table);
+        } else {
+            lines.add("IndexScan " + table + "." + column + " per outer row");
+        }
+        if (inner instanceof FilterPlan filter) lines.add("Filter " + expression(filter.predicate()));
+    }
+
+    private static String columnForTable(ExpressionAst condition, String tableName) {
+        if (!(condition instanceof BinaryExpressionAst comparison) || tableName == null) return null;
+        for (ExpressionAst side : List.of(comparison.left(), comparison.right())) {
+            if (side instanceof ColumnAst column && column.table() != null
+                    && column.table().equalsIgnoreCase(tableName)) {
+                return column.name();
+            }
+        }
+        return null;
     }
 
     /** A scan, an index lookup, or a filter over one of those. Other steps are not priced. */

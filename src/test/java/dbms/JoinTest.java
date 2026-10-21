@@ -175,7 +175,6 @@ class JoinTest {
             "SELECT * FROM people JOIN orders",
 
             // Invalid ON conditions
-            "SELECT * FROM people JOIN orders ON people.id > orders.person_id",
             "SELECT * FROM people JOIN orders ON people.id = 1",
             "SELECT * FROM people JOIN orders ON people.id = orders.person_id AND people.name = orders.item",
 

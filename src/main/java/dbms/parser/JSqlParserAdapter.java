@@ -297,7 +297,7 @@ public final class JSqlParserAdapter implements SqlParser {
         }
     }
 
-    /** Accepts exactly one [INNER] JOIN b ON <column> = <column>; everything else is rejected. */
+    /** Accepts exactly one [INNER] JOIN b ON <column> <comparison> <column>; everything else is rejected. */
     private JoinAst joinOf(Table left, List<Join> joins) {
         if (joins.size() != 1) throw unsupported("Only a single join is supported");
         Join join = joins.get(0);
@@ -316,11 +316,10 @@ public final class JSqlParserAdapter implements SqlParser {
             throw unsupported("JOIN requires exactly one ON condition");
         }
         ExpressionAst condition = expression(join.getOnExpressions().iterator().next());
-        if (!(condition instanceof BinaryExpressionAst equality)
-                || equality.operator() != BinaryOperator.EQUAL
-                || !(equality.left() instanceof ColumnAst)
-                || !(equality.right() instanceof ColumnAst)) {
-            throw unsupported("JOIN ON must be an equality between two columns");
+        if (!(condition instanceof BinaryExpressionAst comparison)
+                || !(comparison.left() instanceof ColumnAst)
+                || !(comparison.right() instanceof ColumnAst)) {
+            throw unsupported("JOIN ON must be one comparison between two columns");
         }
         return new JoinAst(right.getName(), condition);
     }
