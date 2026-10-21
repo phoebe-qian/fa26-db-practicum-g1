@@ -63,7 +63,7 @@ class ExplainTest {
         assertTrue(result.toString().contains("Project: name"));
         assertTrue(result.toString().contains("Distinct"));
         for (String sql : List.of("EXPLAIN SELECT * FROM data LIMIT 1",
-                "EXPLAIN SELECT * FROM data ORDER BY age", "EXPLAIN SELECT * FROM data JOIN other ON data.age = other.age",
+                "EXPLAIN SELECT * FROM data ORDER BY age", "EXPLAIN SELECT * FROM data LEFT JOIN other ON data.age = other.age",
                 "EXPLAIN ANALYZE SELECT * FROM data")) {
             assertThrows(IllegalArgumentException.class, () -> planner.plan(parser.parse(sql)), sql);
         }

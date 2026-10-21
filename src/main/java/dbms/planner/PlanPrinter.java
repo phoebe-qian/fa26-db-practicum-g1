@@ -17,6 +17,7 @@ import dbms.planner.plan.DistinctPlan;
 import dbms.planner.plan.FilterPlan;
 import dbms.planner.plan.GroupByPlan;
 import dbms.planner.plan.IndexScanPlan;
+import dbms.planner.plan.JoinPlan;
 import dbms.planner.plan.LimitPlan;
 import dbms.planner.plan.Plan;
 import dbms.planner.plan.ProjectPlan;
@@ -42,6 +43,10 @@ public final class PlanPrinter {
             add(lines, "Scan " + scan.tableName(), plan, database);
         } else if (plan instanceof IndexScanPlan scan) {
             add(lines, "IndexScan " + scan.tableName() + "." + scan.column() + " " + bounds(scan), plan, database);
+        } else if (plan instanceof JoinPlan join) {
+            write(join.left(), lines, database);
+            write(join.right(), lines, database);
+            lines.add("Join: " + expression(join.condition()));
         } else if (plan instanceof FilterPlan filter) {
             write(filter.input(), lines, database);
             add(lines, "Filter " + expression(filter.predicate()), priceable(filter) ? filter : null, database);
@@ -115,7 +120,9 @@ public final class PlanPrinter {
     }
 
     private static String expression(ExpressionAst expression) {
-        if (expression instanceof ColumnAst column) return column.name();
+        if (expression instanceof ColumnAst column) {
+            return column.table() == null ? column.name() : column.table() + "." + column.name();
+        }
         if (expression instanceof LiteralAst literal) return literal(literal.value());
         if (expression instanceof AggregateAst aggregate) return aggregate.displayName();
         if (expression instanceof BinaryExpressionAst binary) {

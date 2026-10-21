@@ -49,6 +49,8 @@ public final class CostBasedPlanner implements Planner {
     @Override public Plan plan(AstNode ast, Database database) {
         if (ast instanceof ExplainAst explain) return new ExplainPlan(plan(explain.query(), database));
         if (!(ast instanceof SelectAst select) || database == null) return scans.plan(ast, database);
+        // A join's WHERE can name both tables, so the single-table index choice does not apply.
+        if (select.join().isPresent()) return scans.plan(select, database);
         scans.validateNames(select, database);
         return scans.finish(select, cheapest(accessPaths(select, database), database));
     }
