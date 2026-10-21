@@ -27,7 +27,7 @@ public final class SimpleEvaluator implements Evaluator {
     @Override public Table evaluate(Plan plan, Database database) {
         if (plan instanceof ExplainPlan explain) {
             return new Table(List.of(new Column("plan", ColumnType.TEXT)),
-                    PlanPrinter.lines(explain.input()).stream().map(line -> new Row(List.of(line))).toList());
+                    PlanPrinter.lines(explain.input(), database).stream().map(line -> new Row(List.of(line))).toList());
         }
         if (plan instanceof ScanPlan scan) return database.table(scan.tableName());
         if (plan instanceof IndexScanPlan scan) return indexScan(scan, database);

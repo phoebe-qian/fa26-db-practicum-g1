@@ -34,6 +34,21 @@ class IndexRangeTest {
 
     private static Table run(Plan plan, Database database) { return new SimpleEvaluator().evaluate(plan, database); }
 
+    @Test void wherePlusGroupByUsesTheIndexAndMatchesTheScan() {
+        Database database = people();
+        String sql = "SELECT city, COUNT(*) FROM data WHERE city = 'c7' GROUP BY city";
+        Plan indexed = new CostBasedPlanner().plan(parse(sql), database);
+        Plan scanned = new CostBasedPlanner(NEVER_INDEX).plan(parse(sql), database);
+
+        GroupByPlan grouped = assertInstanceOf(GroupByPlan.class, assertInstanceOf(ProjectPlan.class, indexed).input());
+        assertInstanceOf(IndexScanPlan.class, grouped.input());
+        assertInstanceOf(FilterPlan.class, assertInstanceOf(GroupByPlan.class,
+                assertInstanceOf(ProjectPlan.class, scanned).input()).input());
+
+        assertEquals(List.of(new Row(List.of("c7", 200L))), run(indexed, database).rows());
+        assertEquals(run(scanned, database).rows(), run(indexed, database).rows());
+    }
+
     @Test void equalityIndexPlusResidualFilterBeatsFullScan() {
         Database database = people();
         CostBasedPlanner planner = new CostBasedPlanner();

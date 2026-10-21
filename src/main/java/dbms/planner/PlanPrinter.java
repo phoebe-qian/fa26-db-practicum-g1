@@ -1,5 +1,6 @@
 package dbms.planner;
 
+import dbms.data.Database;
 import dbms.data.NullValue;
 import dbms.data.Values;
 import dbms.parser.ast.AggregateAst;
@@ -30,37 +31,37 @@ import java.util.stream.Collectors;
 public final class PlanPrinter {
     private PlanPrinter() {}
 
-    public static List<String> lines(Plan plan) {
+    public static List<String> lines(Plan plan, Database database) {
         List<String> lines = new ArrayList<>();
-        write(plan, lines);
+        write(plan, lines, database);
         return lines;
     }
 
-    private static void write(Plan plan, List<String> lines) {
+    private static void write(Plan plan, List<String> lines, Database database) {
         if (plan instanceof ScanPlan scan) {
-            lines.add("Scan " + scan.tableName());
+            add(lines, "Scan " + scan.tableName(), plan, database);
         } else if (plan instanceof IndexScanPlan scan) {
-            lines.add("IndexScan " + scan.tableName() + "." + scan.column() + " " + bounds(scan));
+            add(lines, "IndexScan " + scan.tableName() + "." + scan.column() + " " + bounds(scan), plan, database);
         } else if (plan instanceof FilterPlan filter) {
-            write(filter.input(), lines);
-            lines.add("Filter " + expression(filter.predicate()));
+            write(filter.input(), lines, database);
+            add(lines, "Filter " + expression(filter.predicate()), priceable(filter) ? filter : null, database);
         } else if (plan instanceof GroupByPlan group) {
-            write(group.input(), lines);
+            write(group.input(), lines, database);
             String columns = group.groupBy().stream().map(PlanPrinter::expression).collect(Collectors.joining(", "));
             lines.add(columns.isEmpty() ? "GroupBy" : "GroupBy " + columns);
         } else if (plan instanceof SortPlan sort) {
-            write(sort.input(), lines);
+            write(sort.input(), lines, database);
             lines.add("Sort " + sort.orderBy().stream()
                     .map(order -> expression(order.expression()) + (order.ascending() ? "" : " DESC"))
                     .collect(Collectors.joining(", ")));
         } else if (plan instanceof ProjectPlan project) {
-            write(project.input(), lines);
+            write(project.input(), lines, database);
             lines.add("Project " + project.expressions().stream().map(PlanPrinter::expression).collect(Collectors.joining(", ")));
         } else if (plan instanceof DistinctPlan distinct) {
-            write(distinct.input(), lines);
+            write(distinct.input(), lines, database);
             lines.add("Distinct");
         } else if (plan instanceof LimitPlan limit) {
-            write(limit.input(), lines);
+            write(limit.input(), lines, database);
             lines.add("Limit " + limit.count());
         } else {
             lines.add(plan.getClass().getSimpleName());
@@ -78,6 +79,39 @@ public final class PlanPrinter {
         if (scan.low() != null) parts.add((scan.lowInclusive() ? ">= " : "> ") + literal(scan.low()));
         if (scan.high() != null) parts.add((scan.highInclusive() ? "<= " : "< ") + literal(scan.high()));
         return String.join(" AND ", parts);
+    }
+
+    /** A scan, an index lookup, or a filter over one of those. Other steps are not priced. */
+    private static boolean priceable(Plan plan) {
+        if (plan instanceof ScanPlan || plan instanceof IndexScanPlan) return true;
+        return plan instanceof FilterPlan filter
+                && (filter.input() instanceof ScanPlan || filter.input() instanceof IndexScanPlan);
+    }
+
+    private static void add(List<String> lines, String text, Plan priced, Database database) {
+        if (priced != null && database != null && tableExists(priced, database)) {
+            text = text + "  cost " + formatCost(new CostBasedPlanner().cost(priced, database));
+        }
+        lines.add(text);
+    }
+
+    private static boolean tableExists(Plan plan, Database database) {
+        String table = plan instanceof ScanPlan scan ? scan.tableName()
+                : plan instanceof IndexScanPlan scan ? scan.tableName()
+                : plan instanceof FilterPlan filter ? tableName(filter.input())
+                : null;
+        return table != null && database.hasTable(table);
+    }
+
+    private static String tableName(Plan plan) {
+        if (plan instanceof ScanPlan scan) return scan.tableName();
+        if (plan instanceof IndexScanPlan scan) return scan.tableName();
+        return null;
+    }
+
+    private static String formatCost(double cost) {
+        if (cost == Math.rint(cost) && !Double.isInfinite(cost)) return Long.toString((long) cost);
+        return Double.toString(cost);
     }
 
     private static String expression(ExpressionAst expression) {

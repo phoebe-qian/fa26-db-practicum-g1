@@ -65,7 +65,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - Boolean WHERE (AND/OR/NOT, BETWEEN); NULL is unknown
 - Unknown table and column names error before the query runs, on empty and non-empty tables
 - LIMIT n (first n rows)
-- EXPLAIN SELECT returns the plan without executing the query
+- EXPLAIN SELECT returns the plan without executing the query, one step per line, with the cost of the scan or index lookup
 - INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
 - ORDER BY with multiple sort keys and ASC/DESC
 - An ordered index per column for one WHERE clause that is `=`, a range, or `BETWEEN`. `AND` uses the cheapest such clause and filters the rest. `OR`, `NOT`, and `<>` scan
@@ -77,7 +77,6 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 ### To-be supported
 
-- EXPLAIN prints the numeric cost
 - OFFSET
 
 ### Out of scope for now
