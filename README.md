@@ -71,6 +71,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - An ordered index per column for one WHERE clause that is `=`, a range, or `BETWEEN`. `AND` uses the cheapest such clause and filters the rest. `OR`, `NOT`, and `<>` scan
 - The planner prices a full scan against an index lookup and runs the cheaper plan. `--index none` forces the scan
 - GROUP BY with COUNT, SUM, AVG, MIN, and MAX; HAVING filters groups
+- Transaction logging: BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE changes, then COMMIT appends a committed record to an in-memory log, or ROLLBACK undoes the changes and logs nothing; changes outside a transaction are not logged; a second BEGIN, savepoints, and other transaction forms error
 - DISTINCT arguments in COUNT, SUM, AVG, MIN, and MAX (for example, COUNT(DISTINCT city)); NULL values are ignored
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong

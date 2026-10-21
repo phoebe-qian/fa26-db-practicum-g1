@@ -172,6 +172,20 @@ class PlannerCostTest {
         assertEquals(List.of(new Row(List.of("name7"))), run(plan, database).rows());
     }
 
+    @Test void rollbackDropsIndexesBuiltDuringTheTransaction() {
+        Database database = new Database(IndexMode.ALL);
+        database.addTable("data", new Table(
+                List.of(new Column("id", ColumnType.INTEGER), new Column("name", ColumnType.TEXT)),
+                List.of(new Row(List.of(1L, "Ada")))));
+        CostBasedPlanner planner = new CostBasedPlanner(0);
+        SimpleEvaluator evaluator = new SimpleEvaluator();
+        evaluator.evaluate(planner.plan(parse("BEGIN"), database), database);
+        evaluator.evaluate(planner.plan(parse("INSERT INTO data VALUES (1, 'Lin')"), database), database);
+        evaluator.evaluate(planner.plan(parse("ROLLBACK"), database), database);
+        assertEquals(List.of(new Row(List.of("Ada"))),
+                run(planner.plan(parse("SELECT name FROM data WHERE id = 1"), database), database).rows());
+    }
+
     @Test void explainShowsTheChosenIndexScan() {
         Database database = hundredRows(IndexMode.LAZY);
         Table result = run(new CostBasedPlanner().plan(

@@ -26,6 +26,10 @@ public final class SimplePlanner implements Planner {
                     create.columns());
         }
 
+        if (ast instanceof TransactionAst transaction) {
+            return new TransactionPlan(transaction.command());
+        }
+
         if (ast instanceof ExplainAst explain) {
             return new ExplainPlan(
                     plan(explain.query(), database));
