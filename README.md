@@ -20,6 +20,12 @@ Window:
 mvn -q exec:java -Dexec.args="--gui --csv data/sample.csv"
 ```
 
+In the GUI, select **Export table to CSV** and choose the table and destination file. In the terminal REPL, use `EXPORT <table> TO <csv-path>`; quote paths containing spaces:
+
+```
+EXPORT data TO "data/export.csv"
+```
+
 ## Issues, branches, and PRs
 
 Name your branch `GitHubUsername/feature-short-name` when working on your issue (ex: `PeterFavero/boolean-where`).
@@ -48,6 +54,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 ### Currently supported
 
 - Load one CSV as table data
+- Export a table to CSV from the GUI or with the `EXPORT` REPL command
 - CREATE TABLE name (col type, ...) registers a new empty table that can be queried; types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, TEXT/VARCHAR, and INSERT and UPDATE reject a value that does not match the column type
 - SELECT columns or *
 - SELECT DISTINCT columns or *
