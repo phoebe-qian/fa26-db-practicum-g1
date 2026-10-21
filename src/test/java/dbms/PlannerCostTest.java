@@ -15,7 +15,11 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PlannerCostTest {
-    private static final double NEVER_INDEX = 1_000_000;
+    /** One comparison per tree level, matching {@link dbms.planner.CostBasedPlanner}. */
+    private static double indexProbe(double tableRows) {
+        if (tableRows <= 1) return 0;
+        return (Math.log(tableRows) / Math.log(2)) * 0.25;
+    }
 
     /** 100 rows with a unique id, so an equality on id matches 1 row. */
     private static Database hundredRows() {
@@ -53,37 +57,32 @@ class PlannerCostTest {
 
         assertEquals(100, planner.cost(scan, database));      // read 100 rows
         assertEquals(125, planner.cost(filtered, database));  // read 100 rows, test the predicate on each
-        assertEquals(11, planner.cost(IndexScanPlan.equal("data", "id", 7L), database)); // probe 10 + 1 matching row
+        assertEquals(indexProbe(100) + 1, planner.cost(IndexScanPlan.equal("data", "id", 7L), database), 1e-9);
     }
 
-    @Test void choiceChangesWhenIndexProbeCostChanges() {
+    @Test void equalityIndexCostsLessThanTheFilteredScan() {
         Database database = indexedHundredRows();
         var ast = parse("SELECT * FROM data WHERE id = 7");
         Row expected = new Row(List.of(7L, "name7"));
+        CostBasedPlanner planner = new CostBasedPlanner();
 
-        CostBasedPlanner cheapProbe = new CostBasedPlanner(10);
-        Plan indexed = cheapProbe.plan(ast, database);
+        Plan indexed = planner.plan(ast, database);
         assertInstanceOf(IndexScanPlan.class, accessPath(indexed));
-        assertEquals(List.of(expected), run(indexed, database).rows());
-
-        CostBasedPlanner dearProbe = new CostBasedPlanner(500);
-        Plan scanned = dearProbe.plan(ast, database);
+        Plan scanned = new SimplePlanner().plan(ast, database);
         FilterPlan filter = assertInstanceOf(FilterPlan.class, accessPath(scanned));
         assertInstanceOf(ScanPlan.class, filter.input());
-        assertEquals(List.of(expected), run(scanned, database).rows());
 
-        // The chosen plan is the cheaper one under each planner's own costs.
-        Plan indexScan = accessPath(indexed);
-        assertTrue(cheapProbe.cost(indexScan, database) < cheapProbe.cost(filter, database));
-        assertTrue(dearProbe.cost(filter, database) < dearProbe.cost(indexScan, database));
+        assertEquals(List.of(expected), run(indexed, database).rows());
+        assertEquals(List.of(expected), run(scanned, database).rows());
+        assertTrue(planner.cost(accessPath(indexed), database) < planner.cost(filter, database));
     }
 
-    @Test void missingIndexScansEvenWhenTheProbeIsFree() {
+    @Test void missingIndexScans() {
         var ast = parse("SELECT * FROM data WHERE id = 7");
         Database indexed = indexedHundredRows();
         Database plain = hundredRows();
-        Plan withIndex = new CostBasedPlanner(0).plan(ast, indexed);
-        Plan without = new CostBasedPlanner(0).plan(ast, plain);
+        Plan withIndex = new CostBasedPlanner().plan(ast, indexed);
+        Plan without = new CostBasedPlanner().plan(ast, plain);
         assertInstanceOf(IndexScanPlan.class, accessPath(withIndex));
         assertInstanceOf(FilterPlan.class, accessPath(without));
         assertEquals(run(withIndex, indexed).rows(), run(without, plain).rows());
@@ -119,8 +118,8 @@ class PlannerCostTest {
                 "SELECT * FROM data WHERE empty = 1", "SELECT * FROM data WHERE empty = 'x'");
         Database database = mixedValues();
         for (String sql : queries) {
-                Plan indexed = new CostBasedPlanner(0).plan(parse(sql), database);
-                Plan scanned = new CostBasedPlanner(NEVER_INDEX).plan(parse(sql), database);
+                Plan indexed = new CostBasedPlanner().plan(parse(sql), database);
+                Plan scanned = new SimplePlanner().plan(parse(sql), database);
                 assertInstanceOf(IndexScanPlan.class, accessPath(indexed), sql);
                 assertInstanceOf(FilterPlan.class, accessPath(scanned), sql);
                 assertEquals(run(scanned, database).rows(), run(indexed, database).rows(), sql);
@@ -129,10 +128,8 @@ class PlannerCostTest {
 
     @Test void emptyTableReturnsNoRowsWhicheverPlanIsChosen() {
         Database database = mixedValues();
-        for (double probe : new double[] {0, NEVER_INDEX}) {
-            Plan plan = new CostBasedPlanner(probe).plan(parse("SELECT * FROM none WHERE id = 1"), database);
-            assertEquals(List.of(), run(plan, database).rows());
-        }
+        Plan plan = new CostBasedPlanner().plan(parse("SELECT * FROM none WHERE id = 1"), database);
+        assertEquals(List.of(), run(plan, database).rows());
     }
 
     @Test void usesFilteredScanWhenIndexLookupIsNotLegal() {
@@ -145,21 +142,21 @@ class PlannerCostTest {
                 "SELECT * FROM data WHERE nan = 1",                // column holds NaN, which cannot be ordered
                 "SELECT * FROM data WHERE name = 5")) {            // string column, numeric literal
             FilterPlan filter = assertInstanceOf(FilterPlan.class,
-                    accessPath(new CostBasedPlanner(0).plan(parse(sql), database)), sql);
+                    accessPath(new CostBasedPlanner().plan(parse(sql), database)), sql);
             assertInstanceOf(ScanPlan.class, filter.input(), sql);
         }
         // The scan reports the type error, exactly as before; the index never hides it.
-        Plan mixed = new CostBasedPlanner(0).plan(parse("SELECT * FROM data WHERE mixed = 1"), database);
+        Plan mixed = new CostBasedPlanner().plan(parse("SELECT * FROM data WHERE mixed = 1"), database);
         assertThrows(IllegalArgumentException.class, () -> run(mixed, database));
     }
 
     @Test void replacingATableRebuildsItsIndex() {
         Database database = indexedHundredRows();
         var ast = parse("SELECT * FROM data WHERE id = 7");
-        assertEquals(1, run(new CostBasedPlanner(0).plan(ast, database), database).rows().size());
+        assertEquals(1, run(new CostBasedPlanner().plan(ast, database), database).rows().size());
         database.replaceTable("data", new Table(List.of(new Column("id"), new Column("name")),
                 List.of(new Row(List.of(7L, "a")), new Row(List.of(7L, "b")))));
-        assertEquals(2, run(new CostBasedPlanner(0).plan(ast, database), database).rows().size());
+        assertEquals(2, run(new CostBasedPlanner().plan(ast, database), database).rows().size());
     }
 
     @Test void insertRebuildsTheIndexAndTheNewRowIsVisible() {
@@ -169,12 +166,12 @@ class PlannerCostTest {
                 List.of(new Row(List.of(7L, "a")))));
         createIndex(database, "CREATE INDEX id_idx ON data (id)");
         var ast = parse("SELECT name FROM data WHERE id = 7");
-        assertInstanceOf(IndexScanPlan.class, accessPath(new CostBasedPlanner(0).plan(ast, database)));
-        assertEquals(List.of(new Row(List.of("a"))), run(new CostBasedPlanner(0).plan(ast, database), database).rows());
+        assertInstanceOf(IndexScanPlan.class, accessPath(new CostBasedPlanner().plan(ast, database)));
+        assertEquals(List.of(new Row(List.of("a"))), run(new CostBasedPlanner().plan(ast, database), database).rows());
 
         new SimpleEvaluator().evaluate(new CostBasedPlanner().plan(
                 parse("INSERT INTO data VALUES (7, 'b')"), database), database);
-        Plan afterInsert = new CostBasedPlanner(0).plan(ast, database);
+        Plan afterInsert = new CostBasedPlanner().plan(ast, database);
         assertInstanceOf(IndexScanPlan.class, accessPath(afterInsert));
         assertEquals(List.of(new Row(List.of("a")), new Row(List.of("b"))),
                 run(afterInsert, database).rows());
@@ -197,7 +194,7 @@ class PlannerCostTest {
                 List.of(new Column("id", ColumnType.INTEGER), new Column("name", ColumnType.TEXT)),
                 List.of(new Row(List.of(1L, "Ada")))));
         createIndex(database, "CREATE INDEX id_idx ON data (id)");
-        CostBasedPlanner planner = new CostBasedPlanner(0);
+        CostBasedPlanner planner = new CostBasedPlanner();
         SimpleEvaluator evaluator = new SimpleEvaluator();
         evaluator.evaluate(planner.plan(parse("BEGIN"), database), database);
         evaluator.evaluate(planner.plan(parse("INSERT INTO data VALUES (1, 'Lin')"), database), database);
@@ -210,7 +207,7 @@ class PlannerCostTest {
         Database database = indexedHundredRows();
         Table result = run(new CostBasedPlanner().plan(
                 parse("EXPLAIN SELECT name FROM data WHERE id = 7"), database), database);
-        assertTrue(result.toString().contains("IndexScan data.id = 7: est cost 11 rows"));
+        assertTrue(result.toString().contains("IndexScan data.id = 7: est cost 2.66 rows"));
         assertFalse(result.toString().contains("name7"));
     }
 }
