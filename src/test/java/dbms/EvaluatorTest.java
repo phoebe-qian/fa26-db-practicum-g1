@@ -339,6 +339,59 @@ class EvaluatorTest {
         );
     }
 
+    @Test void distinctAggregatesDeduplicateValuesAndKeepOrdinaryAggregatesSeparate() {
+        Table table = new Table(List.of(new Column("age")), List.of(
+                new Row(List.of(10L)), new Row(List.of(10.0)),
+                new Row(List.of(40L)), new Row(List.of(NullValue.INSTANCE))));
+
+        Table result = run(table, "SELECT COUNT(*), COUNT(age), COUNT(DISTINCT age), "
+                + "SUM(age), SUM(DISTINCT age), AVG(age), AVG(DISTINCT age), "
+                + "MIN(DISTINCT age), MAX(DISTINCT age) FROM data");
+
+        assertEquals(List.of(new Row(List.of(4L, 3L, 2L, 60L, 50L, 20.0, 25.0, 10L, 40L))),
+                result.rows());
+        assertEquals(List.of("COUNT(*)", "COUNT(age)", "COUNT(DISTINCT age)",
+                "SUM(age)", "SUM(DISTINCT age)", "AVG(age)", "AVG(DISTINCT age)",
+                "MIN(DISTINCT age)", "MAX(DISTINCT age)"),
+                result.schema().stream().map(Column::name).toList());
+    }
+
+    @Test void distinctAggregatesWorkPerGroupInHavingAndOrderByAfterWhere() {
+        Table table = new Table(List.of(new Column("city"), new Column("age")), List.of(
+                new Row(List.of("Boston", 10L)), new Row(List.of("Boston", 10L)),
+                new Row(List.of("Boston", 20L)), new Row(List.of("NYC", 30L)),
+                new Row(List.of("NYC", 40L)), new Row(List.of("Seattle", 10L)),
+                new Row(List.of("Seattle", 10L)), new Row(List.of("Boston", 100L))));
+
+        Table result = run(table, "SELECT city, SUM(DISTINCT age) FROM data WHERE age < 100 "
+                + "GROUP BY city HAVING COUNT(DISTINCT age) > 1 ORDER BY AVG(DISTINCT age) DESC");
+
+        assertEquals(List.of(new Row(List.of("NYC", 70L)), new Row(List.of("Boston", 30L))),
+                result.rows());
+    }
+
+    @Test void distinctAggregatesHandleEmptyAndAllNullInputs() {
+        for (List<Row> rows : List.of(List.<Row>of(),
+                List.of(new Row(List.of(NullValue.INSTANCE)), new Row(List.of(NullValue.INSTANCE))))) {
+            Table table = new Table(List.of(new Column("age")), rows);
+            Table result = run(table, "SELECT COUNT(DISTINCT age), SUM(DISTINCT age), "
+                    + "AVG(DISTINCT age), MIN(DISTINCT age), MAX(DISTINCT age) FROM data");
+
+            assertEquals(List.of(new Row(List.of(0L, NullValue.INSTANCE, NullValue.INSTANCE,
+                    NullValue.INSTANCE, NullValue.INSTANCE))), result.rows());
+        }
+    }
+
+    @Test void distinctAggregatesHandleTextValues() {
+        Table table = new Table(List.of(new Column("city")), List.of(
+                new Row(List.of("Boston")), new Row(List.of("Boston")),
+                new Row(List.of("NYC")), new Row(List.of(NullValue.INSTANCE))));
+
+        assertEquals(List.of(new Row(List.of(2L, "Boston", "NYC"))),
+                run(table, "SELECT COUNT(DISTINCT city), MIN(DISTINCT city), MAX(DISTINCT city) FROM data")
+                        .rows());
+    }
+
     @Test void globalAggregateReturnsOneRowForEmptyInput() {
         Table empty = new Table(List.of(new Column("age")), List.of());
 

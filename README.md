@@ -60,6 +60,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
 - ORDER BY with multiple sort keys and ASC/DESC
 - GROUP BY with COUNT, SUM, AVG, MIN, and MAX; HAVING filters groups
+- DISTINCT arguments in COUNT, SUM, AVG, MIN, and MAX (for example, COUNT(DISTINCT city)); NULL values are ignored
 - Line-oriented REPL
 - Unsupported clauses below error instead of running wrong
 

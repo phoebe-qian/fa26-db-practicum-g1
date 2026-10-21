@@ -279,14 +279,14 @@ public final class JSqlParserAdapter implements SqlParser {
         } catch (IllegalArgumentException e) {
             throw unsupported("Unsupported function: " + function.getName());
         }
-        if (function.isDistinct()) {
-            throw unsupported("DISTINCT aggregate arguments are not supported");
-        }
         ExpressionAst argument;
         boolean countStar = function.getParameters() != null
                 && function.getParameters().size() == 1
                 && function.getParameters().get(0) instanceof AllColumns;
         if (function.isAllColumns() || countStar) {
+            if (function.isDistinct()) {
+                throw unsupported("DISTINCT aggregate arguments cannot use *");
+            }
             if (aggregateFunction != AggregateFunction.COUNT) {
                 throw unsupported("Only COUNT(*) may use *");
             }
@@ -305,7 +305,7 @@ public final class JSqlParserAdapter implements SqlParser {
                 throw unsupported("Only COUNT(*) may use *");
             }
         }
-        return new AggregateAst(aggregateFunction, argument);
+        return new AggregateAst(aggregateFunction, argument, function.isDistinct());
     }
 
     private boolean containsAggregate(ExpressionAst expression) {
