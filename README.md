@@ -11,7 +11,7 @@ mvn test
 Terminal:
 
 ```
-mvn -q exec:java -Dexec.args="--csv data/sample.csv"
+mvn -q exec:java -Dexec.args="--csv data/sample-5-ppl.csv"
 ```
 
 Window:
@@ -75,4 +75,27 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - UNION, arithmetic, LIKE/IN
 - DDL other than CREATE TABLE
 - CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
-- Persistence
+- DDL
+- Persistence, optimizer
+
+## Sample datasets
+
+Two CSV files in the `data` directory can be loaded as the `data` table. 
+Use the small one (`data/sample-5-ppl.csv`) to try a query. 
+Use the large one (`data/sample-300k-evs.csv`) when the query should read hundreds of thousands of rows.
+
+### Small one: Five people
+
+`data/sample-5-ppl.csv` is in git.
+
+```
+mvn -q exec:java -Dexec.args="--csv data/sample-5-ppl.csv"
+```
+
+### 300,000 electric vehicles
+
+`data/sample-300k-evs.csv` needs to be downloaded locally from the web via `sh scripts/download-sample-300k-evs.sh`.
+
+```
+mvn -q exec:java -Dexec.args="--csv data/sample-300k-evs.csv"
+```
