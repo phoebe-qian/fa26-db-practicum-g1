@@ -35,11 +35,40 @@ public final class SimpleEvaluator implements Evaluator {
         if (plan instanceof ProjectPlan project) return project(project, database);
         if (plan instanceof DistinctPlan distinct) return distinct(distinct, database);
         if (plan instanceof LimitPlan limit) return limit(limit, database);
+        if (plan instanceof TransactionPlan transaction) return transaction(transaction, database);
+        // These plans are the changes a transaction logs.
+        if (plan instanceof CreateTablePlan || plan instanceof InsertPlan
+                || plan instanceof UpdatePlan || plan instanceof DeletePlan) {
+            Table changed = change(plan, database);
+            database.recordChange(plan.toString());
+            return changed;
+        }
+        throw new UnsupportedOperationException("Unsupported plan: " + plan);
+    }
+
+    private Table change(Plan plan, Database database) {
         if (plan instanceof CreateTablePlan create) return createTable(create, database);
         if (plan instanceof InsertPlan insert) return insert(insert, database);
         if (plan instanceof UpdatePlan update) return update(update, database);
-        if (plan instanceof DeletePlan delete) return delete(delete, database);
-        throw new UnsupportedOperationException("Unsupported plan: " + plan);
+        return delete((DeletePlan) plan, database);
+    }
+
+    private Table transaction(TransactionPlan plan, Database database) {
+        switch (plan.command()) {
+            case BEGIN -> database.begin();
+            case COMMIT -> database.commit();
+            case ROLLBACK -> database.rollback();
+        }
+        return log(database);
+    }
+
+    /** The transaction log as a table, one row per committed record. */
+    private Table log(Database database) {
+        List<Row> rows = database.log().stream()
+                .map(record -> new Row(List.of(record.transactionId(), String.join("; ", record.changes()))))
+                .toList();
+        return new Table(List.of(new Column("transaction_id", ColumnType.INTEGER),
+                new Column("changes", ColumnType.TEXT)), rows);
     }
 
     private Table insert(InsertPlan plan, Database database) {
