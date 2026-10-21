@@ -29,6 +29,7 @@ public final class SimpleEvaluator implements Evaluator {
                     List.of(new Row(List.of(explain.input().toString()))));
         }
         if (plan instanceof ScanPlan scan) return database.table(scan.tableName());
+        if (plan instanceof IndexScanPlan scan) return indexScan(scan, database);
         if (plan instanceof FilterPlan filter) return filter(filter, database);
         if (plan instanceof GroupByPlan groupBy) return groupBy(groupBy, database);
         if (plan instanceof SortPlan sort) return sort(sort, database);
@@ -116,6 +117,14 @@ public final class SimpleEvaluator implements Evaluator {
             throw new IllegalArgumentException("WHERE expression must evaluate to boolean");
         }
         return result;
+    }
+
+    private Table indexScan(IndexScanPlan plan, Database database) {
+        Table table = database.table(plan.tableName());
+        List<Row> rows = database.index(plan.tableName(), plan.column())
+                .range(plan.low(), plan.lowInclusive(), plan.high(), plan.highInclusive())
+                .stream().map(table.rows()::get).toList();
+        return new Table(table.schema(), rows);
     }
 
     private Table filter(FilterPlan plan, Database database) {

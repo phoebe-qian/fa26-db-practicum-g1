@@ -20,6 +20,8 @@ Window:
 mvn -q exec:java -Dexec.args="--gui --csv data/sample.csv"
 ```
 
+`--index lazy` is the default: a column's index is built on its first lookup. `--index all` builds every index when the table is loaded. `--index none` always scans.
+
 In the GUI, select **Export table to CSV** and choose the table and destination file. In the terminal REPL, use `EXPORT <table> TO <csv-path>`; quote paths containing spaces:
 
 ```
@@ -66,6 +68,8 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - EXPLAIN SELECT returns the plan without executing the query
 - INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
 - ORDER BY with multiple sort keys and ASC/DESC
+- An ordered index per column for one WHERE clause that is `=`, a range, or `BETWEEN`. `AND` uses the cheapest such clause and filters the rest. `OR`, `NOT`, and `<>` scan
+- The planner prices a full scan against an index lookup and runs the cheaper plan. `--index none` forces the scan
 - GROUP BY with COUNT, SUM, AVG, MIN, and MAX; HAVING filters groups
 - DISTINCT arguments in COUNT, SUM, AVG, MIN, and MAX (for example, COUNT(DISTINCT city)); NULL values are ignored
 - Line-oriented REPL
@@ -73,7 +77,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 ### To-be supported
 
-- EXPLAIN with cost estimates (after Planner cost estimates #27)
+- EXPLAIN prints the numeric cost
 - OFFSET
 
 ### Out of scope for now

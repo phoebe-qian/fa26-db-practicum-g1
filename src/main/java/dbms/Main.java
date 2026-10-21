@@ -3,6 +3,7 @@ package dbms;
 import dbms.data.CsvLoader;
 import dbms.data.CsvExporter;
 import dbms.data.Database;
+import dbms.data.IndexMode;
 import dbms.data.NullValue;
 import dbms.data.Row;
 import dbms.data.Table;
@@ -11,7 +12,7 @@ import dbms.evaluator.SimpleEvaluator;
 import dbms.parser.JSqlParserAdapter;
 import dbms.parser.SqlParser;
 import dbms.planner.Planner;
-import dbms.planner.SimplePlanner;
+import dbms.planner.CostBasedPlanner;
 
 import javax.swing.SwingUtilities;
 import java.io.IOException;
@@ -28,7 +29,7 @@ public final class Main {
         if (launch.gui()) {
             SwingUtilities.invokeLater(() -> {
                 try {
-                    new DbGui(launch.csv()).setVisible(true);
+                    new DbGui(launch.csv(), launch.indexMode()).setVisible(true);
                 } catch (IOException e) {
                     throw new RuntimeException("Unable to initialize database GUI", e);
                 }
@@ -37,11 +38,11 @@ public final class Main {
         }
 
         Path csvPath = launch.csv();
-        Database database = new Database();
+        Database database = new Database(launch.indexMode());
         database.addTable("data", new CsvLoader().load(csvPath));
 
         SqlParser parser = new JSqlParserAdapter();
-        Planner planner = new SimplePlanner();
+        Planner planner = new CostBasedPlanner();
         Evaluator evaluator = new SimpleEvaluator();
 
         System.out.println("Loaded 'data' from " + csvPath + ". Enter SQL, or exit/quit.");
@@ -152,26 +153,30 @@ public final class Main {
         return String.valueOf(value);
     }
 
-    private record Launch(boolean gui, Path csv) {}
+    private record Launch(boolean gui, Path csv, IndexMode indexMode) {}
 
-    /** Requires {@code --csv <path>}. {@code --gui} opens the window instead of the terminal. */
+    /** Requires {@code --csv <path>}. {@code --gui} opens the window. {@code --index} is lazy, all, or none. */
     private static Launch launch(String[] args) {
         boolean gui = false;
         Path csv = null;
+        IndexMode indexMode = IndexMode.LAZY;
         for (int i = 0; i < args.length; i++) {
             if ("--gui".equalsIgnoreCase(args[i])) {
                 gui = true;
             } else if ("--csv".equals(args[i]) && i + 1 < args.length) {
                 csv = Path.of(args[++i]);
+            } else if ("--index".equals(args[i]) && i + 1 < args.length) {
+                indexMode = IndexMode.fromFlag(args[++i]);
             } else {
                 throw usage();
             }
         }
         if (csv == null) throw usage();
-        return new Launch(gui, csv);
+        return new Launch(gui, csv, indexMode);
     }
 
     private static IllegalArgumentException usage() {
-        return new IllegalArgumentException("Usage: java ... Main --csv <path> [--gui]");
+        return new IllegalArgumentException(
+                "Usage: java ... Main --csv <path> [--gui] [--index lazy|all|none]");
     }
 }

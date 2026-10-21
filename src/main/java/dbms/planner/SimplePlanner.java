@@ -60,12 +60,19 @@ public final class SimplePlanner implements Planner {
         if (database != null) {
             validateNames(select, database);
         }
+        return finish(select, scanned(select));
+    }
 
+    private static Plan scanned(SelectAst select) {
         Plan plan = new ScanPlan(select.tableName());
         if (select.where().isPresent()) {
             plan = new FilterPlan(plan, select.where().get());
         }
+        return plan;
+    }
 
+    /** Group, sort, project, distinct, and limit over an access path chosen by the caller. */
+    Plan finish(SelectAst select, Plan plan) {
         boolean hasAggregate = select.selections().stream().anyMatch(this::containsAggregate)
                 || select.having().map(this::containsAggregate).orElse(false)
                 || select.orderBy().stream().anyMatch(order -> containsAggregate(order.expression()));
@@ -180,7 +187,7 @@ public final class SimplePlanner implements Planner {
         }
     }
 
-    private void validateNames(SelectAst select, Database database) {
+    void validateNames(SelectAst select, Database database) {
         Table table = database.table(select.tableName());
 
         for (ExpressionAst selection : select.selections()) {
