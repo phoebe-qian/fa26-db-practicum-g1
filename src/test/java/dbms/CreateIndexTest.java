@@ -27,9 +27,9 @@ class CreateIndexTest {
         return new SimpleEvaluator().evaluate(new CostBasedPlanner().plan(parse(sql), database), database);
     }
 
-    /** Probe cost 0, so an existing index is chosen whenever it can serve the predicate. */
+    /** The access path under the real weights. An index is chosen when it can serve the predicate. */
     private static Plan access(Database database, String sql) {
-        Plan plan = new CostBasedPlanner(0).plan(parse(sql), database);
+        Plan plan = new CostBasedPlanner().plan(parse(sql), database);
         return assertInstanceOf(ProjectPlan.class, plan).input();
     }
 

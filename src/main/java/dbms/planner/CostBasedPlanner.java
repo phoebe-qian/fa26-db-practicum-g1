@@ -26,25 +26,20 @@ import java.util.Optional;
 
 /**
  * Prices a full scan against an index lookup and keeps the cheaper one, then sorts, projects, and limits
- * the way {@link SimplePlanner} does. Cost counts rows touched: reading a row costs {@code ROW}, testing the
- * predicate on a row costs {@code PREDICATE}, and one index lookup costs a fixed {@code indexProbe} plus the
- * rows it returns. An index can serve one AND-ed clause (equality, a range, or BETWEEN); the other clauses
- * filter the fetched rows. An equality returns rows / distinct values. Without histograms, a one-sided range
- * is guessed to return a third of the rows and BETWEEN a quarter.
+ * the way {@link SimplePlanner} does. The weights mirror PostgreSQL, rescaled so a row costs 1.
+ * An index can serve one AND-ed clause (equality, a range, or BETWEEN); the other clauses filter the
+ * fetched rows. An equality returns rows / distinct values. An index probe is one comparison per tree level.
  */
 public final class CostBasedPlanner implements Planner {
-    private static final double DEFAULT_INDEX_PROBE = 10;
-    private static final double ROW = 1;
-    private static final double PREDICATE = 0.25;
-    private static final double RANGE_SELECTIVITY = 1.0 / 3;
-    private static final double BETWEEN_SELECTIVITY = 0.25;
+    // PostgreSQL cpu_tuple_cost is 0.01. Rescaled to 1 so a scan of N rows costs N.
+    private static final double CPU_TUPLE_COST = 1;
+    // PostgreSQL cpu_operator_cost is 0.0025, a quarter of cpu_tuple_cost.
+    private static final double CPU_OPERATOR_COST = 0.25;
+    // PostgreSQL's no-histogram guesses: DEFAULT_INEQ_SEL and DEFAULT_RANGE_INEQ_SEL.
+    private static final double DEFAULT_INEQ_SEL = 1.0 / 3;
+    private static final double DEFAULT_RANGE_INEQ_SEL = 0.005;
 
     private final SimplePlanner scans = new SimplePlanner();
-    private final double indexProbe;
-
-    public CostBasedPlanner() { this(DEFAULT_INDEX_PROBE); }
-
-    public CostBasedPlanner(double indexProbe) { this.indexProbe = indexProbe; }
 
     @Override public Plan plan(AstNode ast, Database database) {
         if (ast instanceof ExplainAst explain) return new ExplainPlan(plan(explain.query(), database));
@@ -57,11 +52,14 @@ public final class CostBasedPlanner implements Planner {
 
     /** Estimated cost of reading rows with a scan, an index scan, or a filter over either. */
     public double cost(Plan plan, Database database) {
-        if (plan instanceof ScanPlan scan) return rows(scan, database) * ROW;
-        if (plan instanceof IndexScanPlan scan) return indexProbe + rows(scan, database) * ROW;
+        if (plan instanceof ScanPlan scan) return rows(scan, database) * CPU_TUPLE_COST;
+        if (plan instanceof IndexScanPlan scan) {
+            double tableRows = database.table(scan.tableName()).rows().size();
+            return indexProbe(tableRows) + rows(scan, database) * CPU_TUPLE_COST;
+        }
         if (plan instanceof FilterPlan filter
                 && (filter.input() instanceof ScanPlan || filter.input() instanceof IndexScanPlan)) {
-            return cost(filter.input(), database) + rows(filter.input(), database) * PREDICATE;
+            return cost(filter.input(), database) + rows(filter.input(), database) * CPU_OPERATOR_COST;
         }
         throw new IllegalArgumentException("Cannot estimate cost of " + plan.getClass().getSimpleName());
     }
@@ -74,7 +72,13 @@ public final class CostBasedPlanner implements Planner {
         int distinct = database.index(scan.tableName(), scan.column()).orElseThrow().distinctValues();
         if (distinct == 0) return 0;
         if (scan.isEquality()) return tableRows / distinct;
-        return tableRows * (scan.low() != null && scan.high() != null ? BETWEEN_SELECTIVITY : RANGE_SELECTIVITY);
+        return tableRows * (scan.low() != null && scan.high() != null ? DEFAULT_RANGE_INEQ_SEL : DEFAULT_INEQ_SEL);
+    }
+
+    /** One comparison per btree level. A table of one row has no descent. */
+    private static double indexProbe(double tableRows) {
+        if (tableRows <= 1) return 0;
+        return (Math.log(tableRows) / Math.log(2)) * CPU_OPERATOR_COST;
     }
 
     /** Every legal way to read the rows the query needs; all of them return the same rows. */

@@ -15,7 +15,10 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class IndexRangeTest {
-    private static final double NEVER_INDEX = 1_000_000;
+    /** One comparison per tree level, matching {@link dbms.planner.CostBasedPlanner}. */
+    private static double indexProbe(double tableRows) {
+        return (Math.log(tableRows) / Math.log(2)) * 0.25;
+    }
 
     /** 10,000 people: unique id, 50 cities, ages 18 to 80. */
     private static Database people() {
@@ -46,7 +49,7 @@ class IndexRangeTest {
         Database database = people();
         String sql = "SELECT city, COUNT(*) FROM data WHERE city = 'c7' GROUP BY city";
         Plan indexed = new CostBasedPlanner().plan(parse(sql), database);
-        Plan scanned = new CostBasedPlanner(NEVER_INDEX).plan(parse(sql), database);
+        Plan scanned = new SimplePlanner().plan(parse(sql), database);
 
         GroupByPlan grouped = assertInstanceOf(GroupByPlan.class, assertInstanceOf(ProjectPlan.class, indexed).input());
         assertInstanceOf(IndexScanPlan.class, grouped.input());
@@ -67,9 +70,9 @@ class IndexRangeTest {
         IndexScanPlan index = assertInstanceOf(IndexScanPlan.class, residual.input());
         assertEquals("city", index.column());
         assertTrue(index.isEquality());
-        // 10 probe + 10,000 / 50 cities = 200 rows fetched, + 200 rows * 0.25 to test age
-        assertEquals(260, planner.cost(residual, database));
-        Plan scanned = new CostBasedPlanner(NEVER_INDEX).plan(parse(sql), database);
+        // Tree descent plus 10,000 / 50 cities = 200 rows, plus 200 * 0.25 to test age.
+        assertEquals(indexProbe(10_000) + 250, planner.cost(residual, database), 1e-9);
+        Plan scanned = new SimplePlanner().plan(parse(sql), database);
         assertEquals(12_500, planner.cost(accessPath(scanned), database));  // 10,000 rows * 1.25
 
         assertFalse(run(chosen, database).rows().isEmpty());
@@ -91,17 +94,17 @@ class IndexRangeTest {
         for (String where : List.of("age >= 70", "70 <= age", "age > 69", "age < 20", "age <= 20",
                 "age BETWEEN 20 AND 25", "city > 'c8'")) {
             Plan chosen = new CostBasedPlanner().plan(parse("SELECT * FROM data WHERE " + where), database);
-            Plan scanned = new CostBasedPlanner(NEVER_INDEX).plan(parse("SELECT * FROM data WHERE " + where), database);
+            Plan scanned = new SimplePlanner().plan(parse("SELECT * FROM data WHERE " + where), database);
             assertInstanceOf(IndexScanPlan.class, accessPath(chosen), where);
             assertInstanceOf(FilterPlan.class, accessPath(scanned), where);
             assertEquals(run(scanned, database).rows(), run(chosen, database).rows(), where);
         }
-        // One-sided range guesses a third of 10,000 rows, BETWEEN a quarter.
+        // No histogram: a one-sided range is a third of 10,000 rows, BETWEEN is 0.005.
         CostBasedPlanner planner = new CostBasedPlanner();
-        assertEquals(10 + 10_000 / 3.0, planner.cost(
+        assertEquals(indexProbe(10_000) + 10_000 / 3.0, planner.cost(
                 accessPath(planner.plan(parse("SELECT * FROM data WHERE age >= 70"), database)), database), 1e-9);
-        assertEquals(10 + 2_500, planner.cost(
-                accessPath(planner.plan(parse("SELECT * FROM data WHERE age BETWEEN 20 AND 25"), database)), database));
+        assertEquals(indexProbe(10_000) + 50, planner.cost(
+                accessPath(planner.plan(parse("SELECT * FROM data WHERE age BETWEEN 20 AND 25"), database)), database), 1e-9);
     }
 
     private static Database boundaries(boolean withNulls) {
@@ -120,8 +123,8 @@ class IndexRangeTest {
     private static void assertSameRowsEitherWay(Database database, List<String> wheres) {
         for (String where : wheres) {
             String sql = "SELECT * FROM data WHERE " + where;
-            Plan indexed = new CostBasedPlanner(0).plan(parse(sql), database);
-            Plan scanned = new CostBasedPlanner(NEVER_INDEX).plan(parse(sql), database);
+            Plan indexed = new CostBasedPlanner().plan(parse(sql), database);
+            Plan scanned = new SimplePlanner().plan(parse(sql), database);
             assertNotEquals(indexed, scanned, where);
             assertEquals(run(scanned, database).rows(), run(indexed, database).rows(), where);
         }
@@ -144,7 +147,7 @@ class IndexRangeTest {
         for (String where : List.of("age <> 30", "NOT age > 30", "age NOT BETWEEN 20 AND 25",
                 "age > 30 OR id = 7", "id = age")) {
             FilterPlan filter = assertInstanceOf(FilterPlan.class,
-                    accessPath(new CostBasedPlanner(0).plan(parse("SELECT * FROM data WHERE " + where), database)), where);
+                    accessPath(new CostBasedPlanner().plan(parse("SELECT * FROM data WHERE " + where), database)), where);
             assertInstanceOf(ScanPlan.class, filter.input(), where);
         }
     }
