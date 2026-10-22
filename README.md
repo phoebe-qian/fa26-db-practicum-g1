@@ -20,8 +20,6 @@ Window:
 mvn -q exec:java -Dexec.args="--gui --csv data/sample-5-ppl.csv"
 ```
 
-`--index lazy` is the default: a column's index is built on its first lookup. `--index all` builds every index when the table is loaded. `--index none` always scans.
-
 In the GUI, select **Export table to CSV** and choose the table and destination file. In the terminal REPL, use `EXPORT <table> TO <csv-path>`; quote paths containing spaces:
 
 ```
@@ -60,8 +58,9 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - Load one CSV as table `data`
 - Export a table to CSV from the GUI or with the `EXPORT` REPL command
 - `CREATE TABLE name (col type, ...)` registers a new empty table. Types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, and TEXT/VARCHAR. INSERT and UPDATE reject a value that does not match the column type
-- INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
-- Transactions: BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE, then COMMIT appends a committed record to an in-memory log, or ROLLBACK undoes the changes and logs nothing. Changes outside a transaction are not logged. A second BEGIN, savepoints, and other transaction forms error
+- `CREATE INDEX name ON table (column)` stores the name and builds the ordered index immediately. `CREATE UNIQUE INDEX` is the same and rejects a second non-null value of that key. NULL does not match NULL, so several NULL keys are allowed. One column per index. A second index on the same column is an error, and an index name is unique in the database. `DROP INDEX name` removes it. Loading a CSV creates no indexes. A column with mixed types or a non-finite number such as NaN cannot be indexed
+- INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows. A write keeps the index definition and rebuilds the tree. A write that leaves an indexed column unordered fails and keeps the previous rows
+- Transactions: BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE/CREATE INDEX/DROP INDEX, then COMMIT appends a committed record to an in-memory log, or ROLLBACK undoes the changes and logs nothing. ROLLBACK restores index definitions as well as rows. Changes outside a transaction are not logged. A second BEGIN, savepoints, and other transaction forms error
 
 **Queries**
 
@@ -76,8 +75,8 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 **Plans**
 
-- One ordered index per column. It can serve one WHERE clause that is `=`, a range, or BETWEEN. AND uses the cheapest such clause and filters the rest. OR, NOT, and `<>` scan
-- The planner prices a full scan against an index lookup and runs the cheaper plan. The weights are PostgreSQL's, rescaled so a row costs 1. `--index none` forces the scan
+- A single-table WHERE uses an index only when that column has one. It can serve `=`, a range, or BETWEEN. AND uses the cheapest such clause and filters the rest. OR, NOT, and `<>` scan
+- The planner prices a full scan against an index lookup and runs the cheaper plan. The weights are PostgreSQL's, rescaled so a row costs 1
 - EXPLAIN SELECT returns the plan without running the query, one step per line, with that estimated cost
 
 **REPL**
@@ -92,7 +91,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 - Subqueries, grouping sets/ROLLUP, windows
 - UNION, arithmetic, LIKE/IN
-- DDL other than CREATE TABLE
+- DDL other than CREATE TABLE, CREATE INDEX, and DROP INDEX
 - CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
 - Persistence
 

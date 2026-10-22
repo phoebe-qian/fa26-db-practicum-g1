@@ -28,6 +28,14 @@ public final class SimplePlanner implements Planner {
                     create.columns());
         }
 
+        if (ast instanceof CreateIndexAst create) {
+            return new CreateIndexPlan(create.name(), create.tableName(), create.column(), create.unique());
+        }
+
+        if (ast instanceof DropIndexAst drop) {
+            return new DropIndexPlan(drop.name());
+        }
+
         if (ast instanceof TransactionAst transaction) {
             return new TransactionPlan(transaction.command());
         }

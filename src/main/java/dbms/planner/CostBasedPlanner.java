@@ -71,7 +71,7 @@ public final class CostBasedPlanner implements Planner {
         if (plan instanceof ScanPlan scan) return database.table(scan.tableName()).rows().size();
         IndexScanPlan scan = (IndexScanPlan) plan;
         double tableRows = database.table(scan.tableName()).rows().size();
-        int distinct = database.index(scan.tableName(), scan.column()).distinctValues();
+        int distinct = database.index(scan.tableName(), scan.column()).orElseThrow().distinctValues();
         if (distinct == 0) return 0;
         if (scan.isEquality()) return tableRows / distinct;
         return tableRows * (scan.low() != null && scan.high() != null ? DEFAULT_RANGE_INEQ_SEL : DEFAULT_INEQ_SEL);
@@ -154,8 +154,11 @@ public final class CostBasedPlanner implements Planner {
         } else {
             return Optional.empty();
         }
-        ColumnIndex index = database.index(tableName, column.name());
-        if ((low != null && !index.supports(low)) || (high != null && !index.supports(high))) return Optional.empty();
+        Optional<ColumnIndex> index = database.index(tableName, column.name());
+        if (index.isEmpty()) return Optional.empty();
+        if ((low != null && !index.get().supports(low)) || (high != null && !index.get().supports(high))) {
+            return Optional.empty();
+        }
         return Optional.of(new IndexScanPlan(tableName, column.name(), low, lowInclusive, high, highInclusive));
     }
 

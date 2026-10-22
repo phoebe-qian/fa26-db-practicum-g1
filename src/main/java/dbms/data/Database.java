@@ -4,25 +4,25 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 public final class Database {
-    private final IndexMode indexMode;
+    private record IndexDefinition(String name, String tableName, String column, boolean unique) {}
+
     private final Map<String, Table> tables = new LinkedHashMap<>();
-    private final Map<String, ColumnIndex[]> indexes = new LinkedHashMap<>();
+    /** Index name and column, kept even when a later write rebuilds the tree. */
+    private final Map<String, IndexDefinition> definitions = new LinkedHashMap<>();
+    private final Map<String, ColumnIndex> trees = new LinkedHashMap<>();
     private final List<CommitRecord> log = new ArrayList<>();
     private final List<String> changes = new ArrayList<>();
     /** The tables as of BEGIN; null when no transaction is open. */
     private Map<String, Table> snapshot;
+    /** The index definitions as of BEGIN; null when no transaction is open. */
+    private Map<String, IndexDefinition> snapshotDefinitions;
     private long transactionId;
 
-    public Database() { this(IndexMode.LAZY); }
-
-    public Database(IndexMode indexMode) { this.indexMode = indexMode; }
-
     public void addTable(String name, Table table) {
-        String key = name.toLowerCase();
-        tables.put(key, table);
-        remember(key, table);
+        tables.put(name.toLowerCase(), table);
     }
 
     public Table table(String name) {
@@ -35,39 +35,55 @@ public final class Database {
 
     public List<String> tableNames() { return List.copyOf(tables.keySet()); }
 
+    /**
+     * Installs {@code table} and rebuilds each of its index trees first. A column that can no longer be
+     * ordered leaves the previous table and trees in place.
+     */
     public void replaceTable(String name, Table table) {
-        table(name);
         String key = name.toLowerCase();
+        table(name);
+        Map<String, ColumnIndex> rebuilt = treesFor(key, table);
         tables.put(key, table);
-        remember(key, table);
+        trees.putAll(rebuilt);
     }
 
-    public ColumnIndex index(String tableName, String column) {
+    /** The built tree for this column, when a definition names it. */
+    public Optional<ColumnIndex> index(String tableName, String column) {
+        return find(tableName, column).map(definition -> trees.get(definition.name().toLowerCase()));
+    }
+
+    /** Stores the definition and builds its tree. A second index on the same column is an error. */
+    public void createIndex(String name, String tableName, String column, boolean unique) {
+        String key = name.toLowerCase();
+        if (definitions.containsKey(key)) {
+            throw new IllegalArgumentException("Index \"" + name + "\" already exists");
+        }
         Table table = table(tableName);
         int position = table.columnIndex(column);
-        ColumnIndex[] columns = indexes.get(tableName.toLowerCase());
-        if (columns[position] == null) {
-            columns[position] = indexMode == IndexMode.NONE
-                    ? ColumnIndex.DISABLED : new ColumnIndex(table, position);
+        if (find(tableName, column).isPresent()) {
+            throw new IllegalArgumentException(
+                    "Column \"" + column + "\" of table \"" + tableName + "\" already has an index");
         }
-        return columns[position];
+        ColumnIndex tree = new ColumnIndex(table, position, unique);
+        definitions.put(key, new IndexDefinition(name, tableName, column, unique));
+        trees.put(key, tree);
     }
 
-    /** Drops any index for this table. {@link IndexMode#ALL} rebuilds one immediately. */
-    private void remember(String key, Table table) {
-        ColumnIndex[] columns = new ColumnIndex[table.schema().size()];
-        indexes.put(key, columns);
-        if (indexMode == IndexMode.ALL) {
-            for (int i = 0; i < columns.length; i++) columns[i] = new ColumnIndex(table, i);
-        }
+    /** Drops the named index and returns the column it covered. */
+    public String dropIndex(String name) {
+        IndexDefinition definition = definitions.remove(name.toLowerCase());
+        if (definition == null) throw new IllegalArgumentException("Index \"" + name + "\" does not exist");
+        trees.remove(name.toLowerCase());
+        return definition.column();
     }
 
-    /** Opens a transaction by saving a copy of the tables; errors if one is already open. */
+    /** Opens a transaction by saving a copy of the tables and index definitions. */
     public void begin() {
         if (snapshot != null) {
             throw new IllegalArgumentException("A transaction is already open; concurrent transactions are not supported");
         }
         snapshot = new LinkedHashMap<>(tables);
+        snapshotDefinitions = new LinkedHashMap<>(definitions);
         changes.clear();
         transactionId++;
     }
@@ -82,22 +98,50 @@ public final class Database {
         requireTransaction("COMMIT");
         log.add(new CommitRecord(transactionId, changes));
         snapshot = null;
+        snapshotDefinitions = null;
     }
 
-    /** Restores the tables saved at BEGIN and drops indexes that described the discarded rows. */
+    /** Restores the tables and index definitions saved at BEGIN, then rebuilds the trees. */
     public void rollback() {
         requireTransaction("ROLLBACK");
+        Map<String, ColumnIndex> rebuilt = new LinkedHashMap<>();
+        for (IndexDefinition definition : snapshotDefinitions.values()) {
+            Table table = snapshot.get(definition.tableName().toLowerCase());
+            rebuilt.put(definition.name().toLowerCase(), tree(table, definition));
+        }
         tables.clear();
         tables.putAll(snapshot);
-        indexes.clear();
-        for (Map.Entry<String, Table> entry : tables.entrySet()) {
-            remember(entry.getKey(), entry.getValue());
-        }
+        definitions.clear();
+        definitions.putAll(snapshotDefinitions);
+        trees.clear();
+        trees.putAll(rebuilt);
         snapshot = null;
+        snapshotDefinitions = null;
     }
 
     /** The committed records, oldest first. */
     public List<CommitRecord> log() { return List.copyOf(log); }
+
+    private Optional<IndexDefinition> find(String tableName, String column) {
+        return definitions.values().stream()
+                .filter(definition -> definition.tableName().equalsIgnoreCase(tableName)
+                        && definition.column().equalsIgnoreCase(column))
+                .findFirst();
+    }
+
+    /** Trees for the indexes of {@code tableKey}, built against {@code table} and not yet installed. */
+    private Map<String, ColumnIndex> treesFor(String tableKey, Table table) {
+        Map<String, ColumnIndex> rebuilt = new LinkedHashMap<>();
+        for (IndexDefinition definition : definitions.values()) {
+            if (!definition.tableName().equalsIgnoreCase(tableKey)) continue;
+            rebuilt.put(definition.name().toLowerCase(), tree(table, definition));
+        }
+        return rebuilt;
+    }
+
+    private static ColumnIndex tree(Table table, IndexDefinition definition) {
+        return new ColumnIndex(table, table.columnIndex(definition.column()), definition.unique());
+    }
 
     private void requireTransaction(String command) {
         if (snapshot == null) throw new IllegalArgumentException(command + " requires an open transaction");

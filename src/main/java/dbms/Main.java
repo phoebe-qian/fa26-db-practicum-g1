@@ -3,7 +3,6 @@ package dbms;
 import dbms.data.CsvLoader;
 import dbms.data.CsvExporter;
 import dbms.data.Database;
-import dbms.data.IndexMode;
 import dbms.data.NullValue;
 import dbms.data.Row;
 import dbms.data.Table;
@@ -29,7 +28,7 @@ public final class Main {
         if (launch.gui()) {
             SwingUtilities.invokeLater(() -> {
                 try {
-                    new DbGui(launch.csv(), launch.indexMode()).setVisible(true);
+                    new DbGui(launch.csv()).setVisible(true);
                 } catch (IOException e) {
                     throw new RuntimeException("Unable to initialize database GUI", e);
                 }
@@ -38,7 +37,7 @@ public final class Main {
         }
 
         Path csvPath = launch.csv();
-        Database database = new Database(launch.indexMode());
+        Database database = new Database();
         database.addTable("data", new CsvLoader().load(csvPath));
 
         SqlParser parser = new JSqlParserAdapter();
@@ -153,30 +152,26 @@ public final class Main {
         return String.valueOf(value);
     }
 
-    private record Launch(boolean gui, Path csv, IndexMode indexMode) {}
+    private record Launch(boolean gui, Path csv) {}
 
-    /** Requires {@code --csv <path>}. {@code --gui} opens the window. {@code --index} is lazy, all, or none. */
+    /** Requires {@code --csv <path>}. {@code --gui} opens the window. */
     private static Launch launch(String[] args) {
         boolean gui = false;
         Path csv = null;
-        IndexMode indexMode = IndexMode.LAZY;
         for (int i = 0; i < args.length; i++) {
             if ("--gui".equalsIgnoreCase(args[i])) {
                 gui = true;
             } else if ("--csv".equals(args[i]) && i + 1 < args.length) {
                 csv = Path.of(args[++i]);
-            } else if ("--index".equals(args[i]) && i + 1 < args.length) {
-                indexMode = IndexMode.fromFlag(args[++i]);
             } else {
                 throw usage();
             }
         }
         if (csv == null) throw usage();
-        return new Launch(gui, csv, indexMode);
+        return new Launch(gui, csv);
     }
 
     private static IllegalArgumentException usage() {
-        return new IllegalArgumentException(
-                "Usage: java ... Main --csv <path> [--gui] [--index lazy|all|none]");
+        return new IllegalArgumentException("Usage: java ... Main --csv <path> [--gui]");
     }
 }

@@ -23,7 +23,10 @@ import net.sf.jsqlparser.statement.RollbackStatement;
 import net.sf.jsqlparser.statement.Statement;
 import net.sf.jsqlparser.statement.create.table.ColDataType;
 import net.sf.jsqlparser.statement.create.table.ColumnDefinition;
+import net.sf.jsqlparser.statement.create.index.CreateIndex;
 import net.sf.jsqlparser.statement.create.table.CreateTable;
+import net.sf.jsqlparser.statement.create.table.Index;
+import net.sf.jsqlparser.statement.drop.Drop;
 import net.sf.jsqlparser.statement.ExplainStatement;
 import net.sf.jsqlparser.statement.delete.Delete;
 import net.sf.jsqlparser.statement.insert.Insert;
@@ -63,6 +66,8 @@ public final class JSqlParserAdapter implements SqlParser {
             if (statement instanceof Commit) return new TransactionAst(TransactionCommand.COMMIT);
             if (statement instanceof RollbackStatement rollback) return rollback(rollback);
             if (statement instanceof CreateTable create) return createTable(create);
+            if (statement instanceof CreateIndex create) return createIndex(create);
+            if (statement instanceof Drop drop) return dropIndex(drop);
 
           
             boolean explain = statement instanceof ExplainStatement;
@@ -398,6 +403,37 @@ public final class JSqlParserAdapter implements SqlParser {
             columns.add(new ColumnDefinitionAst(name, columnType(type.getDataType())));
         }
         return new CreateTableAst(create.getTable().getName(), columns);
+    }
+
+    private AstNode createIndex(CreateIndex create) {
+        Index index = create.getIndex();
+        boolean unique = index != null && "UNIQUE".equalsIgnoreCase(index.getType());
+        boolean plain = index != null
+                && !create.isUsingIfNotExists()
+                && (index.getType() == null || unique)
+                && index.getUsing() == null
+                && !present(create.getTailParameters())
+                && !present(index.getIndexSpec())
+                && create.getTable().getSchemaName() == null
+                && index.getNameParts().size() == 1
+                && index.getColumns() != null
+                && index.getColumns().size() == 1
+                && !present(index.getColumns().get(0).getParams());
+        if (!plain) throw unsupported("Only CREATE INDEX name ON table (column) is supported");
+        return new CreateIndexAst(index.getName(), create.getTable().getName(),
+                index.getColumns().get(0).getColumnName(), unique);
+    }
+
+    private AstNode dropIndex(Drop drop) {
+        boolean plain = "INDEX".equalsIgnoreCase(drop.getType())
+                && !drop.isIfExists()
+                && !drop.isMaterialized()
+                && !drop.isUsingTemporary()
+                && !present(drop.getParameters())
+                && drop.getName() != null
+                && drop.getName().getSchemaName() == null;
+        if (!plain) throw unsupported("Only DROP INDEX name is supported");
+        return new DropIndexAst(drop.getName().getName());
     }
 
     private ColumnType columnType(String dataType) {
