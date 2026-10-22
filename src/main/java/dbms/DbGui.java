@@ -12,6 +12,7 @@ import dbms.parser.JSqlParserAdapter;
 import dbms.parser.SqlParser;
 import dbms.planner.Planner;
 import dbms.planner.SimplePlanner;
+import dbms.planner.plan.Plan;
 
 import javax.swing.*;
 import java.awt.*;
@@ -29,6 +30,7 @@ public final class DbGui extends JFrame {
 
     private final JTextArea sqlArea = new JTextArea(4, 60);
     private final JTextArea history = new JTextArea();
+    private final PlanTreePanel planTree = new PlanTreePanel();
 
     public DbGui(Path csvPath) throws IOException {
         super("Mini DB Demo");
@@ -48,7 +50,10 @@ public final class DbGui extends JFrame {
         JButton exportCsvButton = new JButton("Export table to CSV");
 
         runButton.addActionListener(e -> runSql());
-        clearButton.addActionListener(e -> history.setText(""));
+        clearButton.addActionListener(e -> {
+            history.setText("");
+            planTree.setPlan(null);
+        });
         uploadCsvButton.addActionListener(e -> uploadCsv());
         exportCsvButton.addActionListener(e -> exportCsv());
 
@@ -75,7 +80,9 @@ public final class DbGui extends JFrame {
 
         Container content = getContentPane();
         content.setLayout(new BorderLayout(10, 10));
-        content.add(historyScroll, BorderLayout.CENTER);
+        JSplitPane results = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, historyScroll, planTree);
+        results.setResizeWeight(0.5);
+        content.add(results, BorderLayout.CENTER);
         content.add(input, BorderLayout.SOUTH);
     }
 
@@ -101,7 +108,10 @@ public final class DbGui extends JFrame {
             }
             String shown = statement + ";";
             try {
-                Table result = evaluator.evaluate(planner.plan(parser.parse(statement), database), database);
+                planTree.setPlan(null);
+                Plan plan = planner.plan(parser.parse(statement), database);
+                planTree.setPlan(plan);
+                Table result = evaluator.evaluate(plan, database);
                 appendHistory(shown + System.lineSeparator() + formatGrid(result));
             } catch (RuntimeException e) {
                 appendHistory(shown + System.lineSeparator() + "Error: " + e.getMessage());
