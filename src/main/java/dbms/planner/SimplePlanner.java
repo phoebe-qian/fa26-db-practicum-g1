@@ -28,6 +28,14 @@ public final class SimplePlanner implements Planner {
                     create.columns());
         }
 
+        if (ast instanceof CreateIndexAst create) {
+            return new CreateIndexPlan(create.name(), create.tableName(), create.column(), create.unique());
+        }
+
+        if (ast instanceof DropIndexAst drop) {
+            return new DropIndexPlan(drop.name());
+        }
+
         if (ast instanceof TransactionAst transaction) {
             return new TransactionPlan(transaction.command());
         }
@@ -66,7 +74,10 @@ public final class SimplePlanner implements Planner {
         if (database != null) {
             validateNames(select, database);
         }
+        return finish(select, scanned(select));
+    }
 
+    private static Plan scanned(SelectAst select) {
         Plan plan = new ScanPlan(select.tableName());
         if (select.join().isPresent()) {
             JoinAst join = select.join().get();
@@ -76,7 +87,11 @@ public final class SimplePlanner implements Planner {
         if (select.where().isPresent()) {
             plan = new FilterPlan(plan, select.where().get());
         }
+        return plan;
+    }
 
+    /** Group, sort, project, distinct, and limit over an access path chosen by the caller. */
+    Plan finish(SelectAst select, Plan plan) {
         boolean hasAggregate = select.selections().stream().anyMatch(this::containsAggregate)
                 || select.having().map(this::containsAggregate).orElse(false)
                 || select.orderBy().stream().anyMatch(order -> containsAggregate(order.expression()));
@@ -191,7 +206,7 @@ public final class SimplePlanner implements Planner {
         }
     }
 
-    private void validateNames(SelectAst select, Database database) {
+    void validateNames(SelectAst select, Database database) {
         Table shape = database.table(select.tableName());
         String scope = "table \"" + select.tableName() + "\"";
 

@@ -11,6 +11,7 @@ import dbms.evaluator.SimpleEvaluator;
 import dbms.parser.JSqlParserAdapter;
 import dbms.parser.SqlParser;
 import dbms.planner.Planner;
+import dbms.planner.CostBasedPlanner;
 import dbms.planner.SimplePlanner;
 import dbms.planner.plan.Plan;
 
@@ -23,9 +24,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class DbGui extends JFrame {
-    private final Database database = new Database();
+    private final Database database;
     private final SqlParser parser = new JSqlParserAdapter();
-    private final Planner planner = new SimplePlanner();
+    private final Planner planner = new CostBasedPlanner();
     private final Evaluator evaluator = new SimpleEvaluator();
 
     private final JTextArea sqlArea = new JTextArea(4, 60);
@@ -34,6 +35,7 @@ public final class DbGui extends JFrame {
 
     public DbGui(Path csvPath) throws IOException {
         super("Mini DB Demo");
+        database = new Database();
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setSize(1000, 700);
         setLocationRelativeTo(null);
@@ -163,7 +165,7 @@ public final class DbGui extends JFrame {
                 database.addTable(tableName, loaded);
             }
             appendHistory("Loaded CSV from " + csvPath + " into table '" + tableName + "'.");
-        } catch (IOException ex) {
+        } catch (IOException | RuntimeException ex) {
             appendHistory("Error: " + ex.getMessage());
         }
     }

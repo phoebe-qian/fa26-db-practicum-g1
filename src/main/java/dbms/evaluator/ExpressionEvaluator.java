@@ -3,9 +3,8 @@ package dbms.evaluator;
 import dbms.data.Row;
 import dbms.data.Table;
 import dbms.data.NullValue;
+import dbms.data.Values;
 import dbms.parser.ast.*;
-
-import java.math.BigDecimal;
 
 public final class ExpressionEvaluator {
     public Object evaluate(ExpressionAst expression, Row row, Table input) {
@@ -84,11 +83,6 @@ public final class ExpressionEvaluator {
     }
 
     int compare(Object left, Object right) {
-        if (left instanceof Number l && right instanceof Number r) {
-            return new BigDecimal(l.toString()).compareTo(new BigDecimal(r.toString()));
-        }
-        if (left instanceof String l && right instanceof String r) return l.compareTo(r);
-        if (left instanceof Boolean l && right instanceof Boolean r) return l.compareTo(r);
-        throw new IllegalArgumentException("Cannot compare values: " + left + " and " + right);
+        return Values.compare(left, right);
     }
 }

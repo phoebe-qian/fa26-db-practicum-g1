@@ -11,7 +11,7 @@ import dbms.evaluator.SimpleEvaluator;
 import dbms.parser.JSqlParserAdapter;
 import dbms.parser.SqlParser;
 import dbms.planner.Planner;
-import dbms.planner.SimplePlanner;
+import dbms.planner.CostBasedPlanner;
 
 import javax.swing.SwingUtilities;
 import java.io.IOException;
@@ -41,7 +41,7 @@ public final class Main {
         database.addTable("data", new CsvLoader().load(csvPath));
 
         SqlParser parser = new JSqlParserAdapter();
-        Planner planner = new SimplePlanner();
+        Planner planner = new CostBasedPlanner();
         Evaluator evaluator = new SimpleEvaluator();
 
         System.out.println("Loaded 'data' from " + csvPath + ". Enter SQL, or exit/quit.");
@@ -154,7 +154,7 @@ public final class Main {
 
     private record Launch(boolean gui, Path csv) {}
 
-    /** Requires {@code --csv <path>}. {@code --gui} opens the window instead of the terminal. */
+    /** Requires {@code --csv <path>}. {@code --gui} opens the window. */
     private static Launch launch(String[] args) {
         boolean gui = false;
         Path csv = null;

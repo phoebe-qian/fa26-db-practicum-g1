@@ -131,12 +131,9 @@ class JoinTest {
 
         String output = result.toString();
 
-        assertTrue(
-                output.contains(
-                        "JoinPlan[left=ScanPlan[tableName=people], right=ScanPlan[tableName=orders]"
-                ),
-                () -> "Unexpected EXPLAIN output: " + output
-        );
+        assertTrue(output.contains("Scan people"), () -> "Unexpected EXPLAIN output: " + output);
+        assertTrue(output.contains("Scan orders"), () -> "Unexpected EXPLAIN output: " + output);
+        assertTrue(output.contains("Join: people.id = orders.person_id"), () -> "Unexpected EXPLAIN output: " + output);
     }
 
     @Test void unknownQualifierThrows() {
