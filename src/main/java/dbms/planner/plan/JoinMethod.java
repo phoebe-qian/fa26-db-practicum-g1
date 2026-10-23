@@ -4,5 +4,6 @@ package dbms.planner.plan;
 public enum JoinMethod {
     NESTED_LOOP,
     INDEX_NESTED_LOOP,
+    MERGE,
     HASH
 }

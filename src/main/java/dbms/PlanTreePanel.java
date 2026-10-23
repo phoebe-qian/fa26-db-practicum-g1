@@ -285,6 +285,7 @@ final class PlanTreePanel extends JPanel {
             case HASH -> "Hash join";
             case NESTED_LOOP -> "Nested loop";
             case INDEX_NESTED_LOOP -> "Index nested loop";
+            case MERGE -> "Merge join";
         };
         return plan.getClass().getSimpleName().replaceFirst("Plan$", "");
     }
