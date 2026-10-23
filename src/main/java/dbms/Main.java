@@ -1,7 +1,6 @@
 package dbms;
 
-import dbms.data.CsvLoader;
-import dbms.data.CsvExporter;
+import dbms.data.CsvTables;
 import dbms.data.Database;
 import dbms.data.NullValue;
 import dbms.data.Row;
@@ -38,13 +37,17 @@ public final class Main {
 
         Path csvPath = launch.csv();
         Database database = new Database();
-        database.addTable("data", new CsvLoader().load(csvPath));
+        if (csvPath != null) new CsvTables().importTable(database, "data", csvPath, false);
 
         SqlParser parser = new JSqlParserAdapter();
         Planner planner = new CostBasedPlanner();
         Evaluator evaluator = new SimpleEvaluator();
 
-        System.out.println("Loaded 'data' from " + csvPath + ". Enter SQL, or exit/quit.");
+        if (csvPath != null) {
+            System.out.println("Loaded 'data' from " + csvPath + ". Enter SQL, or exit/quit.");
+        } else {
+            System.out.println("Enter SQL, or exit/quit.");
+        }
         try (Scanner input = new Scanner(System.in)) {
             while (true) {
                 System.out.print("db> ");
@@ -53,7 +56,7 @@ public final class Main {
                 if (sql.equalsIgnoreCase("exit") || sql.equalsIgnoreCase("quit")) break;
                 if (sql.isEmpty()) continue;
                 try {
-                    if (handleExportCommand(sql, database)) continue;
+                    if (handleCsvCommand(sql, database)) continue;
                     printResult(evaluator.evaluate(planner.plan(parser.parse(sql), database), database));
                 } catch (IOException | RuntimeException e) {
                     System.err.println("Error: " + e.getMessage());
@@ -62,22 +65,47 @@ public final class Main {
         }
     }
 
-    static boolean handleExportCommand(String command, Database database) throws IOException {
-        if (!command.regionMatches(true, 0, "EXPORT", 0, 6)
-                || (command.length() > 6 && !Character.isWhitespace(command.charAt(6)))) {
-            return false;
-        }
+    /** {@code IMPORT <csv-path> TO <table>} or {@code EXPORT <table> TO <csv-path>}. Anything else is SQL. */
+    static boolean handleCsvCommand(String command, Database database) throws IOException {
+        String verb = csvVerb(command);
+        if (verb == null) return false;
 
-        String arguments = command.substring(6).trim();
+        String arguments = command.substring(verb.length()).trim();
         if (arguments.endsWith(";")) arguments = arguments.substring(0, arguments.length() - 1).trim();
         int toIndex = arguments.toUpperCase(java.util.Locale.ROOT).indexOf(" TO ");
-        if (toIndex < 0) throw new IllegalArgumentException("Usage: EXPORT <table> TO <csv-path>");
+        if (toIndex < 0) throw new IllegalArgumentException(csvUsage(verb));
 
-        String tableName = arguments.substring(0, toIndex).trim();
-        String pathText = arguments.substring(toIndex + 4).trim();
+        String left = arguments.substring(0, toIndex).trim();
+        String right = arguments.substring(toIndex + 4).trim();
+        boolean exporting = verb.equals("EXPORT");
+        String tableName = exporting ? left : right;
+        String pathText = exporting ? right : left;
         if (!tableName.matches("[A-Za-z_][A-Za-z0-9_]*") || pathText.isEmpty()) {
-            throw new IllegalArgumentException("Usage: EXPORT <table> TO <csv-path>");
+            throw new IllegalArgumentException(csvUsage(verb));
         }
+        Path csvPath = csvPath(pathText);
+
+        if (exporting) {
+            new CsvTables().exportTable(database, tableName, csvPath);
+            System.out.println("Exported table '" + tableName + "' to " + csvPath + ".");
+        } else {
+            new CsvTables().importTable(database, tableName, csvPath, false);
+            System.out.println("Loaded CSV from " + csvPath + " into table '" + tableName + "'.");
+        }
+        return true;
+    }
+
+    private static String csvVerb(String command) {
+        for (String verb : new String[] {"EXPORT", "IMPORT"}) {
+            if (command.regionMatches(true, 0, verb, 0, verb.length())
+                    && (command.length() == verb.length() || Character.isWhitespace(command.charAt(verb.length())))) {
+                return verb;
+            }
+        }
+        return null;
+    }
+
+    private static Path csvPath(String pathText) {
         if (pathText.length() >= 2
                 && ((pathText.startsWith("\"") && pathText.endsWith("\""))
                 || (pathText.startsWith("'") && pathText.endsWith("'")))) {
@@ -86,11 +114,13 @@ public final class Main {
                 || pathText.endsWith("\"") || pathText.endsWith("'")) {
             throw new IllegalArgumentException("Enclose paths containing spaces in matching quotes");
         }
+        return Path.of(pathText);
+    }
 
-        Path csvPath = Path.of(pathText);
-        new CsvExporter().export(database.table(tableName), csvPath);
-        System.out.println("Exported table '" + tableName + "' to " + csvPath + ".");
-        return true;
+    private static String csvUsage(String verb) {
+        return verb.equals("EXPORT")
+                ? "Usage: EXPORT <table> TO <csv-path>"
+                : "Usage: IMPORT <csv-path> TO <table>";
     }
 
     private static void printResult(Table table) {
@@ -154,7 +184,7 @@ public final class Main {
 
     private record Launch(boolean gui, Path csv) {}
 
-    /** Requires {@code --csv <path>}. {@code --gui} opens the window. */
+    /** {@code --csv} is optional. Without it, the database starts with no tables. */
     private static Launch launch(String[] args) {
         boolean gui = false;
         Path csv = null;
@@ -167,11 +197,10 @@ public final class Main {
                 throw usage();
             }
         }
-        if (csv == null) throw usage();
         return new Launch(gui, csv);
     }
 
     private static IllegalArgumentException usage() {
-        return new IllegalArgumentException("Usage: java ... Main --csv <path> [--gui]");
+        return new IllegalArgumentException("Usage: java ... Main [--gui] [--csv <path>]");
     }
 }
