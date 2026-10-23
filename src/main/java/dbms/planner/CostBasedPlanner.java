@@ -219,6 +219,7 @@ public final class CostBasedPlanner implements Planner {
             if (database.index(leftName, leftKey.name()).isPresent()) {
                 priced.add(indexLoop(left, right, false, leftName, rightName, leftKey.name(), database));
             }
+            priced.add(mergeJoin(left, right, leftName, rightName, leftKey.name(), rightKey.name(), database));
             priced.add(hashJoin(left, right, leftName, rightName, database));
         }
         Priced winner = cheapestJoin(priced);
@@ -329,6 +330,31 @@ public final class CostBasedPlanner implements Planner {
         double cost = cost(outer, database) + card(outer, database) * perOuter;
         return new Priced(JoinMethod.INDEX_NESTED_LOOP, readLeftFirst,
                 "Index nested loop, read " + outerName + " then " + innerName, cost);
+    }
+
+    /**
+     * Both sides are read once, in join-key order. A side with an index on the key is already ordered.
+     * Otherwise it is sorted, at {@code 0.25 * rows * log2(rows)}. Listed before hash, so a tie runs this.
+     */
+    private Priced mergeJoin(Plan left, Plan right, String leftName, String rightName, String leftColumn,
+                             String rightColumn, Database database) {
+        double cost = cost(left, database) + cost(right, database)
+                + sortCost(left, leftName, leftColumn, database)
+                + sortCost(right, rightName, rightColumn, database)
+                + CPU_OPERATOR_COST * (card(left, database) + card(right, database));
+        return new Priced(JoinMethod.MERGE, true,
+                "Merge join, " + leftName + " then " + rightName, cost);
+    }
+
+    private double sortCost(Plan side, String tableName, String column, Database database) {
+        if (database.index(tableName, column).isPresent()) return 0;
+        return sortCost(card(side, database));
+    }
+
+    /** Comparisons to order {@code rows} values. One row or none is already ordered. */
+    static double sortCost(double rows) {
+        if (!(rows > 1)) return 0;
+        return CPU_OPERATOR_COST * rows * (Math.log(rows) / Math.log(2));
     }
 
     /** Builds on the smaller post-filter estimate. A tie builds the written left table. */

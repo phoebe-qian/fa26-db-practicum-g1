@@ -110,13 +110,18 @@ final class PlanTreePanel extends JPanel {
 
     static String label(Plan plan) {
         if (plan instanceof ScanPlan scan) return scan.tableName();
+        if (plan instanceof JoinPlan join && join.method() == JoinMethod.MERGE) return "Merge join";
         return plan.getClass().getSimpleName().replaceFirst("Plan$", "");
     }
 
     private static String describe(Plan plan) {
         String detail;
         if (plan instanceof ScanPlan p) detail = "Table: " + p.tableName();
-        else if (plan instanceof JoinPlan p) detail = "Condition: " + p.condition();
+        else if (plan instanceof JoinPlan p) {
+            detail = "Condition: " + p.condition();
+            String name = p.method() == JoinMethod.MERGE ? "Merge join" : "Join";
+            return name + "\n" + detail;
+        }
         else if (plan instanceof FilterPlan p) detail = "Predicate: " + p.predicate();
         else if (plan instanceof ProjectPlan p) detail = "Expressions: " + p.expressions();
         else if (plan instanceof SortPlan p) detail = "Order by: " + p.orderBy();
