@@ -20,6 +20,7 @@ import dbms.planner.plan.IndexScanPlan;
 import dbms.planner.plan.JoinCandidate;
 import dbms.planner.plan.JoinMethod;
 import dbms.planner.plan.JoinPlan;
+import dbms.planner.plan.JoinStep;
 import dbms.planner.plan.LimitPlan;
 import dbms.planner.plan.Plan;
 import dbms.planner.plan.ProjectPlan;
@@ -62,140 +63,35 @@ public final class PlanPrinter {
             if (candidate.chosen()) title = title + " (chosen)";
             lines.add(title + " | " + formatCost(candidate.cost()));
             List<String> steps = new ArrayList<>();
-            writeAround(root, join, candidate, steps, database);
+            writeAround(root, join, candidate, steps);
             lines.addAll(alignCosts(steps));
         }
         return lines;
     }
 
-    /** Steps above the join stay in place. The join itself is printed in this candidate's read order. */
-    private static void writeAround(Plan plan, JoinPlan join, JoinCandidate candidate, List<String> steps,
-                                    Database database) {
+    /** Steps above the join stay in place. The join itself is this candidate's stored steps. */
+    private static void writeAround(Plan plan, JoinPlan join, JoinCandidate candidate, List<String> steps) {
         if (plan == join) {
-            steps.addAll(joinSteps(join, candidate, database));
+            for (JoinStep step : candidate.steps()) steps.add(charge(step.text(), step.unit(), step.times()));
         } else if (plan instanceof FilterPlan filter) {
-            writeAround(filter.input(), join, candidate, steps, database);
+            writeAround(filter.input(), join, candidate, steps);
             steps.add(charge("Filter " + expression(filter.predicate()), 0, 1));
         } else if (plan instanceof ProjectPlan project) {
-            writeAround(project.input(), join, candidate, steps, database);
+            writeAround(project.input(), join, candidate, steps);
             steps.add(charge("Project: " + project.expressions().stream()
                     .map(PlanPrinter::expression).collect(Collectors.joining(", ")), 0, 1));
         } else if (plan instanceof DistinctPlan distinct) {
-            writeAround(distinct.input(), join, candidate, steps, database);
+            writeAround(distinct.input(), join, candidate, steps);
             steps.add(charge("Distinct", 0, 1));
         } else if (plan instanceof SortPlan sort) {
-            writeAround(sort.input(), join, candidate, steps, database);
+            writeAround(sort.input(), join, candidate, steps);
             steps.add(charge("Sort: " + sort.orderBy().stream()
                     .map(order -> expression(order.expression()) + (order.ascending() ? "" : " DESC"))
                     .collect(Collectors.joining(", ")), 0, 1));
         } else if (plan instanceof LimitPlan limit) {
-            writeAround(limit.input(), join, candidate, steps, database);
+            writeAround(limit.input(), join, candidate, steps);
             steps.add(charge("Limit: " + limit.count(), 0, 1));
         }
-    }
-
-    private static List<String> joinSteps(JoinPlan join, JoinCandidate candidate, Database database) {
-        if (candidate.label().startsWith("Merge join")) return mergeSteps(join, database);
-        Matcher order = READ_ORDER.matcher(candidate.label());
-        if (!order.find()) return List.of();
-        String firstName = order.group(1);
-        String secondName = order.group(2);
-        Plan first = side(join, firstName);
-        Plan second = side(join, secondName);
-        CostBasedPlanner costs = new CostBasedPlanner();
-        List<String> steps = new ArrayList<>();
-        String label = candidate.label();
-        if (label.startsWith("Hash join")) {
-            steps.addAll(sideSteps(first, 1, costs, database));
-            steps.addAll(sideSteps(second, 1, costs, database));
-            steps.add(charge("Build hash table on " + key(join.condition(), firstName),
-                    CostBasedPlanner.perRowCost() * costs.cardinality(first, database), 1));
-            steps.add(charge("Probe hash table with " + key(join.condition(), secondName),
-                    CostBasedPlanner.perRowCost() * costs.cardinality(second, database), 1));
-        } else if (label.startsWith("Index nested loop")) {
-            steps.addAll(sideSteps(first, 1, costs, database));
-            double times = costs.cardinality(first, database);
-            steps.add(charge("Look up " + key(join.condition(), firstName) + " in "
-                    + indexName(secondName, join.condition(), database),
-                    probeCost(second, secondName, join.condition(), database, costs), times));
-            if (second instanceof FilterPlan filter) {
-                steps.add(charge("Filter " + expression(filter.predicate()),
-                        matches(second, secondName, join.condition(), database, costs) * CostBasedPlanner.perRowCost(),
-                        times));
-            }
-        } else {
-            steps.addAll(sideSteps(first, 1, costs, database));
-            steps.addAll(sideSteps(second, costs.cardinality(first, database), costs, database));
-            steps.add(charge("Match " + expression(join.condition()), 0, 1));
-        }
-        return steps;
-    }
-
-    /** Written order. An indexed key is read in index order. The other key is sorted. */
-    private static List<String> mergeSteps(JoinPlan join, Database database) {
-        CostBasedPlanner costs = new CostBasedPlanner();
-        List<String> steps = new ArrayList<>();
-        steps.addAll(mergeSide(join.left(), join.condition(), costs, database));
-        steps.addAll(mergeSide(join.right(), join.condition(), costs, database));
-        steps.add(charge("Merge " + expression(join.condition()),
-                CostBasedPlanner.perRowCost() * (costs.cardinality(join.left(), database)
-                        + costs.cardinality(join.right(), database)), 1));
-        return steps;
-    }
-
-    private static List<String> mergeSide(Plan side, ExpressionAst condition, CostBasedPlanner costs, Database database) {
-        List<String> steps = new ArrayList<>(sideSteps(side, 1, costs, database));
-        String tableName = tableName(side);
-        String column = columnForTable(condition, tableName);
-        String key = column == null ? tableName : tableName + "." + column;
-        if (column != null && database.index(tableName, column).isPresent()) {
-            String index = database.indexName(tableName, column).orElse(key);
-            int bracket = steps.get(0).lastIndexOf(" [");
-            steps.set(0, "Read " + key + " in " + index + " order" + steps.get(0).substring(bracket));
-        } else {
-            steps.add(charge("Sort " + key, CostBasedPlanner.sortCost(costs.cardinality(side, database)), 1));
-        }
-        return steps;
-    }
-
-    /** One pass of a scan, and of a filter over it. {@code times} is how often this join repeats that pass. */
-    private static List<String> sideSteps(Plan side, double times, CostBasedPlanner costs, Database database) {
-        if (side instanceof FilterPlan filter) {
-            List<String> steps = new ArrayList<>(sideSteps(filter.input(), times, costs, database));
-            double marginal = costs.cost(filter, database) - costs.cost(filter.input(), database);
-            steps.add(charge("Filter " + expression(filter.predicate()), marginal, times));
-            return steps;
-        }
-        if (side instanceof ScanPlan scan) {
-            return List.of(charge("Scan " + scan.tableName(), costs.cost(scan, database), times));
-        }
-        return List.of(charge(side.getClass().getSimpleName(), 0, times));
-    }
-
-    private static double probeCost(Plan inner, String tableName, ExpressionAst condition, Database database,
-                                    CostBasedPlanner costs) {
-        return CostBasedPlanner.descentCost(database.table(tableName).rows().size())
-                + matches(inner, tableName, condition, database, costs);
-    }
-
-    private static double matches(Plan inner, String tableName, ExpressionAst condition, Database database,
-                                  CostBasedPlanner costs) {
-        String column = columnForTable(condition, tableName);
-        if (column == null) return 0;
-        int distinct = database.index(tableName, column).map(index -> index.distinctValues()).orElse(0);
-        if (distinct == 0) return 0;
-        return costs.cardinality(inner, database) / distinct;
-    }
-
-    private static String indexName(String tableName, ExpressionAst condition, Database database) {
-        String column = columnForTable(condition, tableName);
-        if (column == null) return tableName;
-        return database.indexName(tableName, column).orElse(tableName + "." + column);
-    }
-
-    private static String key(ExpressionAst condition, String tableName) {
-        String column = columnForTable(condition, tableName);
-        return column == null ? tableName : tableName + "." + column;
     }
 
     /** Number the steps, then line up each {@code [cost]} with the longest step in this plan. */
@@ -228,11 +124,6 @@ public final class PlanPrinter {
                 : label.startsWith("Hash join") ? "Hash join"
                 : "Nested loop join";
         return kind + ", " + order.group(1) + " then " + order.group(2);
-    }
-
-    private static Plan side(JoinPlan join, String tableName) {
-        if (tableName.equalsIgnoreCase(tableName(join.left()))) return join.left();
-        return join.right();
     }
 
     private static JoinPlan findJoin(Plan plan) {
@@ -360,7 +251,7 @@ public final class PlanPrinter {
         return format.format(cost);
     }
 
-    private static String expression(ExpressionAst expression) {
+    static String expression(ExpressionAst expression) {
         if (expression instanceof ColumnAst column) {
             return column.table() == null ? column.name() : column.table() + "." + column.name();
         }
