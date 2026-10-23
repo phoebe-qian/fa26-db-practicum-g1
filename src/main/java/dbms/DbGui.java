@@ -87,8 +87,12 @@ public final class DbGui extends JFrame {
 
         Container content = getContentPane();
         content.setLayout(new BorderLayout(10, 10));
+        history.onSelect(planTree::setPlan);
+        historyScroll.setMinimumSize(new Dimension(0, 0));
+        planTree.setMinimumSize(new Dimension(0, 0));
         JSplitPane results = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, historyScroll, planTree);
         results.setResizeWeight(0.5);
+        results.setOneTouchExpandable(true);
         content.add(results, BorderLayout.CENTER);
         content.add(input, BorderLayout.SOUTH);
     }
@@ -138,17 +142,14 @@ public final class DbGui extends JFrame {
     /** Runs one statement. A failure is kept in the history and stops a batch. */
     private boolean execute(String statement) {
         try {
-            planTree.setPlan(null);
             Plan plan = planner.plan(parser.parse(statement), database);
-            planTree.setPlan(plan);
             Table result = evaluator.evaluate(plan, database);
             List<String> lines = planLines(result);
-            if (HistoryView.options(lines).isEmpty()) history.addQuery(statement, formatGrid(result));
-            else history.addExplain(statement, lines);
+            if (HistoryView.options(lines).isEmpty()) history.addQuery(statement, formatGrid(result), plan);
+            else history.addExplain(statement, lines, plan);
             return true;
         } catch (RuntimeException e) {
             history.addError(statement, e.getMessage());
-            planTree.setPlan(null);
             return false;
         }
     }

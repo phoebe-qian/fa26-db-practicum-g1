@@ -29,9 +29,13 @@ final class PlanTreePanel extends JPanel {
         properties.setLineWrap(true);
         properties.setWrapStyleWord(true);
         properties.setBorder(BorderFactory.createTitledBorder("Operator properties"));
-        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT,
-                new JScrollPane(canvas), new JScrollPane(properties));
+        JScrollPane canvasScroll = new JScrollPane(canvas);
+        JScrollPane propertyScroll = new JScrollPane(properties);
+        canvasScroll.setMinimumSize(new Dimension(0, 0));
+        propertyScroll.setMinimumSize(new Dimension(0, 0));
+        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, canvasScroll, propertyScroll);
         split.setResizeWeight(0.75);
+        split.setOneTouchExpandable(true);
         add(split, BorderLayout.CENTER);
         canvas.addMouseListener(new MouseAdapter() {
             @Override public void mouseClicked(MouseEvent event) {
