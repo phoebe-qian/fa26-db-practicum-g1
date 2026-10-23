@@ -1,11 +1,14 @@
 package dbms;
 
+import dbms.planner.plan.Plan;
+
 import javax.swing.*;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * The window's history: a vertical stack of statements and results inside one scroll pane.
@@ -13,14 +16,22 @@ import java.util.List;
  */
 final class HistoryView extends JPanel implements Scrollable {
     private static final Color ERROR_BACKGROUND = new Color(255, 214, 214);
+    private static final Color SELECTED = new Color(210, 230, 255);
     private static final Color DOTS = new Color(120, 120, 120);
     private final Font plain = new Font(Font.MONOSPACED, Font.PLAIN, 13);
     private final Font bold = new Font(Font.MONOSPACED, Font.BOLD, 13);
+    private Consumer<Plan> onSelect = plan -> {};
+    private JTextArea selected;
 
     HistoryView() {
         setLayout(new BoxLayout(this, BoxLayout.Y_AXIS));
         setBackground(Color.WHITE);
         setOpaque(true);
+    }
+
+    /** The tree follows the statement the user clicks. A new statement selects itself. */
+    void onSelect(Consumer<Plan> listener) {
+        onSelect = listener;
     }
 
     void showStartup(String line) {
@@ -30,6 +41,7 @@ final class HistoryView extends JPanel implements Scrollable {
     }
 
     void clear() {
+        selected = null;
         removeAll();
         revalidate();
         repaint();
@@ -53,40 +65,55 @@ final class HistoryView extends JPanel implements Scrollable {
         add(blank());
     }
 
-    void addQuery(String statement, String grid) {
-        addFitted(cell(text(statement + ";", bold, null), text(grid, plain, null)));
+    void addQuery(String statement, String grid, Plan plan) {
+        JTextArea statementText = text(statement + ";", bold, null);
+        JTextArea result = text(grid, plain, null);
+        addFitted(cell(statementText, result));
+        watch(statementText, statementText, plan);
+        watch(result, statementText, plan);
+        select(statementText, plan);
     }
 
     void addError(String statement, String message) {
-        addFitted(text(statement + ";\nError: " + message, plain, ERROR_BACKGROUND));
+        JTextArea statementText = text(statement + ";", bold, null);
+        JTextArea error = text("Error: " + message, plain, ERROR_BACKGROUND);
+        addFitted(cell(statementText, error));
+        watch(statementText, statementText, null);
+        watch(error, statementText, null);
+        select(statementText, null);
     }
 
     void addFailure(String message) {
         addFitted(text(message, plain, ERROR_BACKGROUND));
     }
 
-    void addExplain(String statement, List<String> lines) {
+    void addExplain(String statement, List<String> lines, Plan plan) {
         List<Option> options = options(lines);
         boolean[] open = new boolean[options.size()];
         for (int i = 0; i < options.size(); i++) open[i] = options.get(i).chosen();
+        JTextArea statementText = text(statement + ";", bold, null);
         JTextArea grid = text(render(options, open), plain, null);
         grid.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         grid.addMouseListener(new MouseAdapter() {
             @Override public void mouseClicked(MouseEvent event) {
                 int hit = optionAt(grid, event.getPoint(), options);
-                if (hit < 0) return;
-                open[hit] = !open[hit];
-                grid.setText(render(options, open));
-                fit(grid);
-                if (grid.getParent() instanceof JComponent cell) {
-                    Dimension preferred = cell.getPreferredSize();
-                    cell.setMaximumSize(new Dimension(Integer.MAX_VALUE, preferred.height));
+                if (hit >= 0) {
+                    open[hit] = !open[hit];
+                    grid.setText(render(options, open));
+                    fit(grid);
+                    if (grid.getParent() instanceof JComponent cell) {
+                        Dimension preferred = cell.getPreferredSize();
+                        cell.setMaximumSize(new Dimension(Integer.MAX_VALUE, preferred.height));
+                    }
+                    revalidate();
+                    repaint();
                 }
-                revalidate();
-                repaint();
+                select(statementText, plan);
             }
         });
-        addFitted(cell(text(statement + ";", bold, null), grid));
+        addFitted(cell(statementText, grid));
+        watch(statementText, statementText, plan);
+        select(statementText, plan);
     }
 
     void addNote(String note) {
@@ -187,6 +214,24 @@ final class HistoryView extends JPanel implements Scrollable {
             row.append(String.format("%-" + widths[i] + "s", values.get(i)));
         }
         return row.append(" |").toString();
+    }
+
+    private void watch(JComponent target, JTextArea statement, Plan plan) {
+        target.addMouseListener(new MouseAdapter() {
+            @Override public void mouseClicked(MouseEvent event) { select(statement, plan); }
+        });
+    }
+
+    private void select(JTextArea statement, Plan plan) {
+        if (selected != null && selected != statement) {
+            selected.setOpaque(false);
+            selected.setBackground(null);
+        }
+        selected = statement;
+        statement.setOpaque(true);
+        statement.setBackground(SELECTED);
+        onSelect.accept(plan);
+        repaint();
     }
 
     private JPanel cell(JComponent statement, JComponent result) {
