@@ -11,19 +11,22 @@ mvn test
 Terminal:
 
 ```
+mvn -q exec:java
 mvn -q exec:java -Dexec.args="--csv data/sample-5-ppl.csv"
 ```
 
 Window:
 
 ```
+mvn -q exec:java -Dexec.args="--gui"
 mvn -q exec:java -Dexec.args="--gui --csv data/sample-5-ppl.csv"
 ```
 
-In the GUI, select **Export table to CSV** and choose the table and destination file. In the terminal REPL, use `EXPORT <table> TO <csv-path>`; quote paths containing spaces:
+Leave off `--csv` and nothing is loaded: there is no `data` table. **Run next** runs the first statement and removes it from the box. **Run all** runs every statement, and after an error leaves only the statements that had not run yet. **Clear** erases the history and puts the database back to the tables loaded at startup. In the terminal, quote paths that contain spaces:
 
 ```
-EXPORT data TO "data/export.csv"
+IMPORT "data/sample-5-ppl.csv" TO people
+EXPORT people TO "data/export.csv"
 ```
 
 ## Issues, branches, and PRs
@@ -55,8 +58,8 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 **Tables**
 
-- Load one CSV as table `data`
-- Export a table to CSV from the GUI or with the `EXPORT` REPL command
+- Load a CSV as table `data` with `--csv`, or into a named table with `IMPORT <csv-path> TO <table>` in the terminal and **Upload CSV** in the window. The terminal leaves an existing table in place; the window asks before replacing it
+- Export a table to CSV from the window or with `EXPORT <table> TO <csv-path>`
 - `CREATE TABLE name (col type, ...)` registers a new empty table. Types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, and TEXT/VARCHAR. INSERT and UPDATE reject a value that does not match the column type
 - `CREATE INDEX name ON table (column)` stores the name and builds the ordered index immediately. `CREATE UNIQUE INDEX` is the same and rejects a second non-null value of that key. NULL does not match NULL, so several NULL keys are allowed. One column per index. A second index on the same column is an error, and an index name is unique in the database. `DROP INDEX name` removes it. Loading a CSV creates no indexes. A column with mixed types or a non-finite number such as NaN cannot be indexed
 - INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows. A write keeps the index definition and rebuilds the tree. A write that leaves an indexed column unordered fails and keeps the previous rows

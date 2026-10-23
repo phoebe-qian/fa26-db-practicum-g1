@@ -35,6 +35,26 @@ public final class Database {
 
     public List<String> tableNames() { return List.copyOf(tables.keySet()); }
 
+    /** The tables as they are now. The caller can pass this back to {@link #restore}. */
+    public Map<String, Table> capture() {
+        return new LinkedHashMap<>(tables);
+    }
+
+    /**
+     * Puts these tables back and drops every index, committed record, and open transaction.
+     * Used by the window's Clear button to return to the tables loaded at startup.
+     */
+    public void restore(Map<String, Table> launched) {
+        tables.clear();
+        tables.putAll(launched);
+        definitions.clear();
+        trees.clear();
+        log.clear();
+        changes.clear();
+        snapshot = null;
+        snapshotDefinitions = null;
+    }
+
     /**
      * Installs {@code table} and rebuilds each of its index trees first. A column that can no longer be
      * ordered leaves the previous table and trees in place.
