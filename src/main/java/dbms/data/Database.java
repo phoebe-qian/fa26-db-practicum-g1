@@ -94,6 +94,26 @@ public final class Database {
         trees.put(key, tree);
     }
 
+    /**
+     * Installs {@code updated} after editing each of the table's indexes in place.
+     * A rejected key leaves the previous table and trees in place. {@code previous} is null for an
+     * inserted slot. {@code next} is null for a slot that is now skipped.
+     */
+    public void applyWrite(String name, Table updated, List<Write> writes) {
+        table(name);
+        List<Runnable> undo = new ArrayList<>();
+        try {
+            for (Write write : writes) edit(name, write, undo);
+        } catch (RuntimeException failure) {
+            for (int i = undo.size() - 1; i >= 0; i--) undo.get(i).run();
+            throw failure;
+        }
+        tables.put(name.toLowerCase(), updated);
+    }
+
+    /** One slot an insert, update, or delete touched. */
+    public record Write(int position, Row previous, Row next) {}
+
     /** Drops the named index and returns the column it covered. */
     public String dropIndex(String name) {
         IndexDefinition definition = definitions.remove(name.toLowerCase());
@@ -146,6 +166,37 @@ public final class Database {
 
     /** The committed records, oldest first. */
     public List<CommitRecord> log() { return List.copyOf(log); }
+
+    private void edit(String tableName, Write write, List<Runnable> undo) {
+        for (IndexDefinition definition : definitions.values()) {
+            if (!definition.tableName().equalsIgnoreCase(tableName)) continue;
+            ColumnIndex tree = trees.get(definition.name().toLowerCase());
+            int column = table(tableName).columnIndex(definition.column());
+            Object previous = write.previous() == null ? null : write.previous().valueAt(column);
+            Object next = write.next() == null ? null : write.next().valueAt(column);
+            if (write.previous() != null && write.next() != null && sameKey(previous, next)) continue;
+            if (write.previous() != null) {
+                tree.remove(previous, write.position());
+                Object removed = previous;
+                undo.add(() -> tree.add(removed, write.position(), definition.column()));
+            }
+            if (write.next() != null) {
+                tree.add(next, write.position(), definition.column());
+                Object added = next;
+                undo.add(() -> tree.remove(added, write.position()));
+            }
+        }
+    }
+
+    /** The index treats 30 and 30.0 as one key. NULL matches only NULL. */
+    private static boolean sameKey(Object left, Object right) {
+        if (NullValue.isNull(left) || NullValue.isNull(right)) return NullValue.isNull(left) && NullValue.isNull(right);
+        try {
+            return Values.compare(left, right) == 0;
+        } catch (IllegalArgumentException incompatible) {
+            return false;
+        }
+    }
 
     private Optional<IndexDefinition> find(String tableName, String column) {
         return definitions.values().stream()

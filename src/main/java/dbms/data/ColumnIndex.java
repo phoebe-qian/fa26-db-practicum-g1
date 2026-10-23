@@ -13,27 +13,49 @@ import java.util.TreeMap;
  */
 public final class ColumnIndex {
     private final TreeMap<Object, List<Integer>> positions = new TreeMap<>(Values::compare);
+    private final boolean unique;
     private Class<?> kind; // Number or String; null when the column has no non-null values
 
     ColumnIndex(Table table, int column, boolean unique) {
+        this.unique = unique;
         String name = table.schema().get(column).name();
-        for (int i = 0; i < table.rows().size(); i++) {
-            Object value = table.rows().get(i).valueAt(column);
-            if (NullValue.isNull(value)) continue;
-            Class<?> valueKind = kindOf(value);
-            if (valueKind == null) {
-                throw new IllegalArgumentException("Column \"" + name + "\" contains a non-finite number");
-            }
-            if (kind != null && kind != valueKind) {
-                throw new IllegalArgumentException("Column \"" + name + "\" contains mixed types");
-            }
-            kind = valueKind;
-            List<Integer> rows = positions.computeIfAbsent(value, key -> new ArrayList<>());
-            rows.add(i);
-            if (unique && rows.size() > 1) {
-                throw new IllegalArgumentException("Column \"" + name + "\" contains duplicate values");
-            }
+        for (int i = 0; i < table.slotCount(); i++) {
+            if (!table.present(i)) continue;
+            add(table.slot(i).valueAt(column), i, name);
         }
+    }
+
+    /** Adds one key. NULL is not indexed. A mixed type, NaN, or unique duplicate is the CREATE INDEX error. */
+    void add(Object value, int position, String columnName) {
+        if (NullValue.isNull(value)) return;
+        Class<?> valueKind = kindOf(value);
+        if (valueKind == null) {
+            throw new IllegalArgumentException("Column \"" + columnName + "\" contains a non-finite number");
+        }
+        if (kind != null && kind != valueKind) {
+            throw new IllegalArgumentException("Column \"" + columnName + "\" contains mixed types");
+        }
+        Class<?> previousKind = kind;
+        kind = valueKind;
+        List<Integer> rows = positions.computeIfAbsent(value, key -> new ArrayList<>());
+        boolean created = rows.isEmpty();
+        rows.add(position);
+        if (unique && rows.size() > 1) {
+            rows.remove(rows.size() - 1);
+            if (created) positions.remove(value);
+            kind = previousKind;
+            throw new IllegalArgumentException("Column \"" + columnName + "\" contains duplicate values");
+        }
+    }
+
+    /** Drops one position. The last position of a key removes the key. */
+    void remove(Object value, int position) {
+        if (NullValue.isNull(value)) return;
+        List<Integer> rows = positions.get(value);
+        if (rows == null) return;
+        rows.remove(Integer.valueOf(position));
+        if (rows.isEmpty()) positions.remove(value);
+        if (positions.isEmpty()) kind = null;
     }
 
     /** True when looking up this literal returns exactly the rows that {@code column = literal} would keep. */
