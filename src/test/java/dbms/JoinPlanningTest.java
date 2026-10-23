@@ -63,6 +63,22 @@ class JoinPlanningTest {
         assertEquals("Hash join, build orders then read people", chosen(plan(indexed, sql)));
     }
 
+    @Test void explainListsOnlyTheCheaperIndexNestedLoop() {
+        Database smallOuter = peopleAndOrders(10, 1000);
+        createIndex(smallOuter, "CREATE INDEX people_idx ON people (id)");
+        createIndex(smallOuter, "CREATE INDEX person_idx ON orders (person_id)");
+        List<String> lines = explain(smallOuter, "SELECT * " + JOIN);
+        assertEquals(1, lines.stream().filter(line -> line.startsWith("Index nested loop")).count());
+        assertTrue(lines.stream().anyMatch(line -> line.startsWith("Index nested loop join, people then orders")));
+
+        Database largeOuter = peopleAndOrders(1000, 10);
+        createIndex(largeOuter, "CREATE INDEX people_idx ON people (id)");
+        createIndex(largeOuter, "CREATE INDEX person_idx ON orders (person_id)");
+        lines = explain(largeOuter, "SELECT * " + JOIN);
+        assertEquals(1, lines.stream().filter(line -> line.startsWith("Index nested loop")).count());
+        assertTrue(lines.stream().anyMatch(line -> line.startsWith("Index nested loop join, orders then people")));
+    }
+
     @Test void strategiesReturnTheSameRows() {
         String sql = "SELECT people.name, orders.item " + JOIN;
         assertSameRows(peopleAndOrders(20, 1), sql);

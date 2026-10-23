@@ -406,19 +406,27 @@ public final class CostBasedPlanner implements Planner {
 
     static double descentCost(double tableRows) { return indexProbe(tableRows); }
 
-    /** Both nested-loop orders are priced. EXPLAIN lists the cheaper one, or the one that runs when they tie. */
+    /** Both orders are priced. EXPLAIN lists the cheaper one, or the one that runs when they tie. */
     private List<Priced> listed(List<Priced> priced) {
-        Priced nested = null;
-        for (Priced candidate : priced) {
-            if (candidate.method() != JoinMethod.NESTED_LOOP) continue;
-            if (nested == null || candidate.cost() < nested.cost()) nested = candidate;
-        }
+        Priced nested = cheaper(priced, JoinMethod.NESTED_LOOP);
+        Priced indexed = cheaper(priced, JoinMethod.INDEX_NESTED_LOOP);
         List<Priced> shown = new ArrayList<>();
         for (Priced candidate : priced) {
             if (candidate.method() == JoinMethod.NESTED_LOOP && candidate != nested) continue;
+            if (candidate.method() == JoinMethod.INDEX_NESTED_LOOP && candidate != indexed) continue;
             shown.add(candidate);
         }
         return shown;
+    }
+
+    /** The earlier candidate wins a tie, which is the order {@link #cheapestJoin} runs. */
+    private Priced cheaper(List<Priced> priced, JoinMethod method) {
+        Priced best = null;
+        for (Priced candidate : priced) {
+            if (candidate.method() != method) continue;
+            if (best == null || candidate.cost() < best.cost()) best = candidate;
+        }
+        return best;
     }
 
     private Priced cheapestJoin(List<Priced> priced) {
