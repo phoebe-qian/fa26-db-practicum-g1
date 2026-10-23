@@ -118,26 +118,26 @@ class JoinPlanningTest {
     @Test void singleTableFilterRunsOnThatScan() {
         Database database = seeded();
         List<String> lines = explain(database, "SELECT people.name, orders.item " + JOIN + " WHERE orders.item = 'pen'");
-        int scan = lineStarting(lines, "Scan orders");
-        int filter = lineStarting(lines, "Filter orders.item = 'pen'");
-        int join = lineStarting(lines, "Join:");
+        int scan = lineContaining(lines, "Scan orders");
+        int filter = lineContaining(lines, "Filter orders.item = 'pen'");
+        int join = joinStep(lines);
         assertTrue(scan >= 0 && scan < filter && filter < join, lines::toString);
 
         List<String> unqualified = explain(database, "SELECT people.name, orders.item " + JOIN + " WHERE item = 'pen'");
-        assertTrue(lineStarting(unqualified, "Scan orders") < lineStarting(unqualified, "Filter item = 'pen'"));
-        assertTrue(lineStarting(unqualified, "Filter item = 'pen'") < lineStarting(unqualified, "Join:"));
+        assertTrue(lineContaining(unqualified, "Scan orders") < lineContaining(unqualified, "Filter item = 'pen'"));
+        assertTrue(lineContaining(unqualified, "Filter item = 'pen'") < joinStep(unqualified));
     }
 
     @Test void mixedPredicateStaysAboveTheJoin() {
         Database database = seeded();
         List<String> both = explain(database,
                 "SELECT people.name, orders.item " + JOIN + " WHERE people.name = orders.item");
-        assertTrue(lineStarting(both, "Join:") < lineStarting(both, "Filter people.name = orders.item"), both::toString);
+        assertTrue(joinStep(both) < lineContaining(both, "Filter people.name = orders.item"), both::toString);
 
         List<String> mixedOr = explain(database,
                 "SELECT people.name, orders.item " + JOIN + " WHERE orders.item = 'pen' OR people.name = 'Ada'");
-        assertTrue(lineStarting(mixedOr, "Join:")
-                < lineStarting(mixedOr, "Filter orders.item = 'pen' OR people.name = 'Ada'"), mixedOr::toString);
+        assertTrue(joinStep(mixedOr)
+                < lineContaining(mixedOr, "Filter orders.item = 'pen' OR people.name = 'Ada'"), mixedOr::toString);
     }
 
     @Test void indexNestedLoopRequiresCreateIndex() {
@@ -167,6 +167,10 @@ class JoinPlanningTest {
         assertRows(database, "<>", notEqual);
 
         List<String> lines = explain(database, "SELECT people.name FROM people JOIN orders ON people.id < orders.person_id");
+        assertEquals("plan | est. cost (equiv. row reads)", lines.get(0));
+        assertTrue(lines.get(1).contains("(chosen)") && lines.get(1).contains(" | "), lines::toString);
+        assertTrue(lines.get(2).startsWith("1. Scan people"), lines::toString);
+        assertCostsAlign(lines);
         assertEquals(2, lines.stream().filter(line -> line.startsWith("Nested loop")).count());
         assertTrue(lines.stream().noneMatch(line -> line.startsWith("Hash join") || line.startsWith("Index nested loop")));
 
@@ -324,11 +328,35 @@ class JoinPlanningTest {
         throw new AssertionError(plan.getClass().getSimpleName());
     }
 
-    private static int lineStarting(List<String> lines, String prefix) {
+    /** Each plan lines its [cost] up on its own; the next plan starts over. */
+    private static void assertCostsAlign(List<String> lines) {
+        int column = -1;
+        for (String line : lines) {
+            if (!line.matches("\\d+\\. .*")) {
+                column = -1;
+                continue;
+            }
+            int bracket = line.lastIndexOf(" [");
+            if (column < 0) column = bracket;
+            else assertEquals(column, bracket, line);
+        }
+    }
+
+    private static int lineContaining(List<String> lines, String text) {
         for (int i = 0; i < lines.size(); i++) {
-            if (lines.get(i).startsWith(prefix)) return i;
+            if (lines.get(i).contains(text)) return i;
         }
         return -1;
+    }
+
+    /** The first step that pairs rows: nested loop, hash build, or index lookup. */
+    private static int joinStep(List<String> lines) {
+        int best = -1;
+        for (String marker : List.of("Match ", "Build hash table", "Look up ")) {
+            int at = lineContaining(lines, marker);
+            if (at >= 0 && (best < 0 || at < best)) best = at;
+        }
+        return best;
     }
 
     private static List<Row> sorted(Table table) { return sorted(table.rows()); }

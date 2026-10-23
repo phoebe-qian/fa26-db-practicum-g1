@@ -399,6 +399,13 @@ public final class CostBasedPlanner implements Planner {
         return database.index(tableName, column.name());
     }
 
+    /** Estimated rows a join input produces. Package-visible for the plan printer. */
+    double cardinality(Plan side, Database database) { return card(side, database); }
+
+    static double perRowCost() { return CPU_OPERATOR_COST; }
+
+    static double descentCost(double tableRows) { return indexProbe(tableRows); }
+
     private Priced cheapestJoin(List<Priced> priced) {
         Priced best = priced.get(0);
         for (Priced candidate : priced) {

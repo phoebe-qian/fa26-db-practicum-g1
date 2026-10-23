@@ -30,56 +30,229 @@ import java.math.RoundingMode;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-/** One readable line per plan step, leaf first. */
+/** One readable line per plan step, leaf first. A priced join lists each mode, cheapest first. */
 public final class PlanPrinter {
+    private static final Pattern READ_ORDER = Pattern.compile("(?:read|build) (\\S+) then (?:read )?(\\S+)");
+
     private PlanPrinter() {}
 
     public static List<String> lines(Plan plan, Database database) {
+        JoinPlan join = findJoin(plan);
+        if (join != null && !join.candidates().isEmpty()) return joinLines(plan, join, database);
         List<String> lines = new ArrayList<>();
-        write(plan, lines, database);
+        write(plan, lines, database, true);
         return lines;
     }
 
-    private static void write(Plan plan, List<String> lines, Database database) {
+    /** Cheapest join first. The lines under a mode are the steps that mode runs, in order. */
+    private static List<String> joinLines(Plan root, JoinPlan join, Database database) {
+        List<JoinCandidate> ordered = new ArrayList<>(join.candidates());
+        ordered.sort(Comparator.comparingDouble(JoinCandidate::cost));
+        List<String> lines = new ArrayList<>();
+        lines.add("plan | est. cost (equiv. row reads)");
+        for (JoinCandidate candidate : ordered) {
+            String title = planTitle(candidate.label());
+            if (candidate.chosen()) title = title + " (chosen)";
+            lines.add(title + " | " + formatCost(candidate.cost()));
+            List<String> steps = new ArrayList<>();
+            writeAround(root, join, candidate, steps, database);
+            lines.addAll(alignCosts(steps));
+        }
+        return lines;
+    }
+
+    /** Steps above the join stay in place. The join itself is printed in this candidate's read order. */
+    private static void writeAround(Plan plan, JoinPlan join, JoinCandidate candidate, List<String> steps,
+                                    Database database) {
+        if (plan == join) {
+            steps.addAll(joinSteps(join, candidate, database));
+        } else if (plan instanceof FilterPlan filter) {
+            writeAround(filter.input(), join, candidate, steps, database);
+            steps.add(charge("Filter " + expression(filter.predicate()), 0, 1));
+        } else if (plan instanceof ProjectPlan project) {
+            writeAround(project.input(), join, candidate, steps, database);
+            steps.add(charge("Project: " + project.expressions().stream()
+                    .map(PlanPrinter::expression).collect(Collectors.joining(", ")), 0, 1));
+        } else if (plan instanceof DistinctPlan distinct) {
+            writeAround(distinct.input(), join, candidate, steps, database);
+            steps.add(charge("Distinct", 0, 1));
+        } else if (plan instanceof SortPlan sort) {
+            writeAround(sort.input(), join, candidate, steps, database);
+            steps.add(charge("Sort: " + sort.orderBy().stream()
+                    .map(order -> expression(order.expression()) + (order.ascending() ? "" : " DESC"))
+                    .collect(Collectors.joining(", ")), 0, 1));
+        } else if (plan instanceof LimitPlan limit) {
+            writeAround(limit.input(), join, candidate, steps, database);
+            steps.add(charge("Limit: " + limit.count(), 0, 1));
+        }
+    }
+
+    private static List<String> joinSteps(JoinPlan join, JoinCandidate candidate, Database database) {
+        Matcher order = READ_ORDER.matcher(candidate.label());
+        if (!order.find()) return List.of();
+        String firstName = order.group(1);
+        String secondName = order.group(2);
+        Plan first = side(join, firstName);
+        Plan second = side(join, secondName);
+        CostBasedPlanner costs = new CostBasedPlanner();
+        List<String> steps = new ArrayList<>();
+        String label = candidate.label();
+        if (label.startsWith("Hash join")) {
+            steps.addAll(sideSteps(first, 1, costs, database));
+            steps.addAll(sideSteps(second, 1, costs, database));
+            steps.add(charge("Build hash table on " + key(join.condition(), firstName),
+                    CostBasedPlanner.perRowCost() * costs.cardinality(first, database), 1));
+            steps.add(charge("Probe hash table with " + key(join.condition(), secondName),
+                    CostBasedPlanner.perRowCost() * costs.cardinality(second, database), 1));
+        } else if (label.startsWith("Index nested loop")) {
+            steps.addAll(sideSteps(first, 1, costs, database));
+            double times = costs.cardinality(first, database);
+            steps.add(charge("Look up " + key(join.condition(), firstName) + " in "
+                    + indexName(secondName, join.condition(), database),
+                    probeCost(second, secondName, join.condition(), database, costs), times));
+            if (second instanceof FilterPlan filter) {
+                steps.add(charge("Filter " + expression(filter.predicate()),
+                        matches(second, secondName, join.condition(), database, costs) * CostBasedPlanner.perRowCost(),
+                        times));
+            }
+        } else {
+            steps.addAll(sideSteps(first, 1, costs, database));
+            steps.addAll(sideSteps(second, costs.cardinality(first, database), costs, database));
+            steps.add(charge("Match " + expression(join.condition()), 0, 1));
+        }
+        return steps;
+    }
+
+    /** One pass of a scan, and of a filter over it. {@code times} is how often this join repeats that pass. */
+    private static List<String> sideSteps(Plan side, double times, CostBasedPlanner costs, Database database) {
+        if (side instanceof FilterPlan filter) {
+            List<String> steps = new ArrayList<>(sideSteps(filter.input(), times, costs, database));
+            double marginal = costs.cost(filter, database) - costs.cost(filter.input(), database);
+            steps.add(charge("Filter " + expression(filter.predicate()), marginal, times));
+            return steps;
+        }
+        if (side instanceof ScanPlan scan) {
+            return List.of(charge("Scan " + scan.tableName(), costs.cost(scan, database), times));
+        }
+        return List.of(charge(side.getClass().getSimpleName(), 0, times));
+    }
+
+    private static double probeCost(Plan inner, String tableName, ExpressionAst condition, Database database,
+                                    CostBasedPlanner costs) {
+        return CostBasedPlanner.descentCost(database.table(tableName).rows().size())
+                + matches(inner, tableName, condition, database, costs);
+    }
+
+    private static double matches(Plan inner, String tableName, ExpressionAst condition, Database database,
+                                  CostBasedPlanner costs) {
+        String column = columnForTable(condition, tableName);
+        if (column == null) return 0;
+        int distinct = database.index(tableName, column).map(index -> index.distinctValues()).orElse(0);
+        if (distinct == 0) return 0;
+        return costs.cardinality(inner, database) / distinct;
+    }
+
+    private static String indexName(String tableName, ExpressionAst condition, Database database) {
+        String column = columnForTable(condition, tableName);
+        if (column == null) return tableName;
+        return database.indexName(tableName, column).orElse(tableName + "." + column);
+    }
+
+    private static String key(ExpressionAst condition, String tableName) {
+        String column = columnForTable(condition, tableName);
+        return column == null ? tableName : tableName + "." + column;
+    }
+
+    /** Number the steps, then line up each {@code [cost]} with the longest step in this plan. */
+    private static List<String> alignCosts(List<String> steps) {
+        List<String> numbered = new ArrayList<>();
+        for (int i = 0; i < steps.size(); i++) numbered.add((i + 1) + ". " + steps.get(i));
+        int column = 0;
+        for (String line : numbered) column = Math.max(column, line.lastIndexOf(" ["));
+        List<String> aligned = new ArrayList<>();
+        for (String line : numbered) {
+            int bracket = line.lastIndexOf(" [");
+            if (bracket < 0) aligned.add(line);
+            else aligned.add(line.substring(0, bracket) + " ".repeat(column - bracket) + line.substring(bracket));
+        }
+        return aligned;
+    }
+
+    /** One pass costs {@code unit}. A repeat is shown only when this step runs more than once. */
+    private static String charge(String text, double unit, double times) {
+        String line = text + " [" + formatCost(unit) + "]";
+        if (times > 1 + 1e-9) line = line + " x" + formatCost(times);
+        return line;
+    }
+
+    /** Display name. The candidate label stays in the planner's own words. */
+    private static String planTitle(String label) {
+        Matcher order = READ_ORDER.matcher(label);
+        if (!order.find()) return label;
+        String kind = label.startsWith("Index nested loop") ? "Index nested loop join"
+                : label.startsWith("Hash join") ? "Hash join"
+                : "Nested loop join";
+        return kind + ", " + order.group(1) + " then " + order.group(2);
+    }
+
+    private static Plan side(JoinPlan join, String tableName) {
+        if (tableName.equalsIgnoreCase(tableName(join.left()))) return join.left();
+        return join.right();
+    }
+
+    private static JoinPlan findJoin(Plan plan) {
+        if (plan instanceof JoinPlan join) return join;
+        if (plan instanceof ProjectPlan project) return findJoin(project.input());
+        if (plan instanceof FilterPlan filter) return findJoin(filter.input());
+        if (plan instanceof DistinctPlan distinct) return findJoin(distinct.input());
+        if (plan instanceof SortPlan sort) return findJoin(sort.input());
+        if (plan instanceof LimitPlan limit) return findJoin(limit.input());
+        return null;
+    }
+
+    private static void write(Plan plan, List<String> lines, Database database, boolean price) {
         if (plan instanceof ScanPlan scan) {
-            add(lines, "Scan " + scan.tableName(), plan, database);
+            add(lines, "Scan " + scan.tableName(), plan, database, price);
         } else if (plan instanceof IndexScanPlan scan) {
-            add(lines, "IndexScan " + scan.tableName() + "." + scan.column() + " " + bounds(scan), plan, database);
+            add(lines, "IndexScan " + scan.tableName() + "." + scan.column() + " " + bounds(scan), plan, database, price);
         } else if (plan instanceof JoinPlan join) {
             Plan first = join.readLeftFirst() ? join.left() : join.right();
             Plan second = join.readLeftFirst() ? join.right() : join.left();
-            write(first, lines, database);
+            write(first, lines, database, price);
             if (join.method() == JoinMethod.INDEX_NESTED_LOOP) writeProbe(second, join.condition(), lines);
-            else write(second, lines, database);
+            else write(second, lines, database, price);
             lines.add("Join: " + expression(join.condition()));
             for (JoinCandidate candidate : join.candidates()) {
                 lines.add(candidate.label() + ": est cost " + formatCost(candidate.cost()) + " rows"
                         + (candidate.chosen() ? " (chosen)" : ""));
             }
         } else if (plan instanceof FilterPlan filter) {
-            write(filter.input(), lines, database);
-            add(lines, "Filter " + expression(filter.predicate()), priceable(filter) ? filter : null, database);
+            write(filter.input(), lines, database, price);
+            add(lines, "Filter " + expression(filter.predicate()), priceable(filter) ? filter : null, database, price);
         } else if (plan instanceof GroupByPlan group) {
-            write(group.input(), lines, database);
+            write(group.input(), lines, database, price);
             String columns = group.groupBy().stream().map(PlanPrinter::expression).collect(Collectors.joining(", "));
             lines.add(columns.isEmpty() ? "GroupBy" : "GroupBy: " + columns);
         } else if (plan instanceof SortPlan sort) {
-            write(sort.input(), lines, database);
+            write(sort.input(), lines, database, price);
             lines.add("Sort: " + sort.orderBy().stream()
                     .map(order -> expression(order.expression()) + (order.ascending() ? "" : " DESC"))
                     .collect(Collectors.joining(", ")));
         } else if (plan instanceof ProjectPlan project) {
-            write(project.input(), lines, database);
+            write(project.input(), lines, database, price);
             lines.add("Project: " + project.expressions().stream().map(PlanPrinter::expression).collect(Collectors.joining(", ")));
         } else if (plan instanceof DistinctPlan distinct) {
-            write(distinct.input(), lines, database);
+            write(distinct.input(), lines, database, price);
             lines.add("Distinct");
         } else if (plan instanceof LimitPlan limit) {
-            write(limit.input(), lines, database);
+            write(limit.input(), lines, database, price);
             lines.add("Limit: " + limit.count());
         } else {
             lines.add(plan.getClass().getSimpleName());
@@ -130,8 +303,8 @@ public final class PlanPrinter {
                 && (filter.input() instanceof ScanPlan || filter.input() instanceof IndexScanPlan);
     }
 
-    private static void add(List<String> lines, String text, Plan priced, Database database) {
-        if (priced != null && database != null && tableExists(priced, database)) {
+    private static void add(List<String> lines, String text, Plan priced, Database database, boolean price) {
+        if (price && priced != null && database != null && tableExists(priced, database)) {
             text = text + ": est cost " + formatCost(new CostBasedPlanner().cost(priced, database)) + " rows";
         }
         lines.add(text);
@@ -148,6 +321,7 @@ public final class PlanPrinter {
     private static String tableName(Plan plan) {
         if (plan instanceof ScanPlan scan) return scan.tableName();
         if (plan instanceof IndexScanPlan scan) return scan.tableName();
+        if (plan instanceof FilterPlan filter) return tableName(filter.input());
         return null;
     }
 

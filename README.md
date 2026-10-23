@@ -77,11 +77,11 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 - A single-table WHERE uses an index only when that column has one. It can serve `=`, a range, or BETWEEN. AND uses the cheapest such clause and filters the rest. OR, NOT, and `<>` scan
 - The planner prices a full scan against an index lookup and runs the cheaper plan. The weights are PostgreSQL's, rescaled so a row costs 1
-- EXPLAIN SELECT returns the plan without running the query, one step per line, with that estimated cost
+- EXPLAIN SELECT returns the plan without running the query. A single-table plan is one step per line, with that step's estimated cost
 - An equality join is priced as a nested loop and an index nested loop in both read orders, plus a hash join that builds on the smaller side. That side is the estimated rows after a single-table filter. The estimate shrinks only when the filtered column has an index (`table rows / distinct values`); otherwise it stays at the table size. The cheapest plan runs
 - Index nested loop is legal only when the inner join column has an index. `<`, `>`, `<=`, `>=`, and `!=` are nested loop only
 - A WHERE predicate that names one table runs on that table before the join. A predicate that names both tables, including an OR across both, stays on the joined rows
-- EXPLAIN lists each legal join candidate and its estimated cost, marks the one that runs, and does not run the candidates
+- EXPLAIN lists each legal join, cheapest first, with its estimated cost. The steps under a join show the cost of one pass and, when a step runs more than once, how many times. The one that runs is marked. The window opens that plan and leaves the others closed. EXPLAIN does not run the candidates
 - Join result columns follow the written table order, including when the other table is read first
 
 **REPL**
