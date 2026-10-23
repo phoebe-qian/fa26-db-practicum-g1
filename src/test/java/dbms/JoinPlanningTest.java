@@ -39,6 +39,9 @@ class JoinPlanningTest {
                 chosen(plan(peopleAndOrders(1, 50), "SELECT * " + JOIN)));
         assertEquals("Hash join, build people then read orders",
                 chosen(plan(peopleAndOrders(100, 100), "SELECT * " + JOIN)));
+        List<String> tied = explain(peopleAndOrders(100, 100), "SELECT * " + JOIN);
+        assertEquals(1, tied.stream().filter(line -> line.startsWith("Nested loop")).count());
+        assertTrue(tied.stream().anyMatch(line -> line.startsWith("Nested loop join, people then orders")));
     }
 
     @Test void chosenPlanChangesWithIndex() {
@@ -171,7 +174,7 @@ class JoinPlanningTest {
         assertTrue(lines.get(1).contains("(chosen)") && lines.get(1).contains(" | "), lines::toString);
         assertTrue(lines.get(2).startsWith("1. Scan people"), lines::toString);
         assertCostsAlign(lines);
-        assertEquals(2, lines.stream().filter(line -> line.startsWith("Nested loop")).count());
+        assertEquals(1, lines.stream().filter(line -> line.startsWith("Nested loop")).count());
         assertTrue(lines.stream().noneMatch(line -> line.startsWith("Hash join") || line.startsWith("Index nested loop")));
 
         Database empty = new Database();

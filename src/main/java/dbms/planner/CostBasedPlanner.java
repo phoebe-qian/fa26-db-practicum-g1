@@ -222,7 +222,7 @@ public final class CostBasedPlanner implements Planner {
             priced.add(hashJoin(left, right, leftName, rightName, database));
         }
         Priced winner = cheapestJoin(priced);
-        List<JoinCandidate> candidates = priced.stream()
+        List<JoinCandidate> candidates = listed(priced).stream()
                 .map(candidate -> new JoinCandidate(candidate.label(), candidate.cost(), candidate == winner))
                 .toList();
         Plan join = new JoinPlan(left, right, condition, winner.method(), winner.readLeftFirst(), candidates);
@@ -405,6 +405,21 @@ public final class CostBasedPlanner implements Planner {
     static double perRowCost() { return CPU_OPERATOR_COST; }
 
     static double descentCost(double tableRows) { return indexProbe(tableRows); }
+
+    /** Both nested-loop orders are priced. EXPLAIN lists the cheaper one, or the one that runs when they tie. */
+    private List<Priced> listed(List<Priced> priced) {
+        Priced nested = null;
+        for (Priced candidate : priced) {
+            if (candidate.method() != JoinMethod.NESTED_LOOP) continue;
+            if (nested == null || candidate.cost() < nested.cost()) nested = candidate;
+        }
+        List<Priced> shown = new ArrayList<>();
+        for (Priced candidate : priced) {
+            if (candidate.method() == JoinMethod.NESTED_LOOP && candidate != nested) continue;
+            shown.add(candidate);
+        }
+        return shown;
+    }
 
     private Priced cheapestJoin(List<Priced> priced) {
         Priced best = priced.get(0);
