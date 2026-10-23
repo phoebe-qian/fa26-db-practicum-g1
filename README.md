@@ -84,12 +84,15 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - Loading a CSV creates no indexes
 - A column with mixed types or a non-finite number such as NaN cannot be indexed
 - INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
-- A write keeps the index definition and rebuilds the tree
-- A write that leaves an indexed column unordered fails and keeps the previous rows
+- INSERT adds the new key to each index
+- UPDATE moves a key only when that indexed value changed, in the same slot
+- DELETE leaves the slot in place and skips it
+- Scans, joins, aggregates, costs, export, and the window no longer return an empty slot
+- A write that puts a mixed value or a non-finite number into an indexed column fails with the same error as CREATE INDEX and keeps the previous rows
 - A transaction is BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE/CREATE INDEX/DROP INDEX, then COMMIT or ROLLBACK
 - COMMIT appends a committed record to an in-memory log
 - ROLLBACK undoes the changes and logs nothing
-- ROLLBACK restores index definitions as well as rows
+- ROLLBACK restores the saved slots, index definitions, and index entries
 - Changes outside a transaction add no committed record
 - A second BEGIN, savepoints, and other transaction forms error
 - `--recovery-log <path>` in the terminal forces each COMMIT, and each change outside a transaction, to that file before it takes effect

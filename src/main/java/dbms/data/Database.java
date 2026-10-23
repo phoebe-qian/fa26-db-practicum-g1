@@ -173,6 +173,29 @@ public final class Database implements AutoCloseable {
         trees.put(key, tree);
     }
 
+    /**
+     * Installs {@code updated} after editing each of the table's indexes in place.
+     * A rejected key leaves the previous table and trees in place. {@code previous} is null for an
+     * inserted slot. {@code next} is null for a slot that is now skipped.
+     */
+    public void applyWrite(String name, Table updated, List<Write> writes) {
+        requireOpen();
+        table(name);
+        List<Runnable> undo = new ArrayList<>();
+        try {
+            for (Write write : writes) edit(name, write, undo);
+        } catch (RuntimeException failure) {
+            for (int i = undo.size() - 1; i >= 0; i--) undo.get(i).run();
+            throw failure;
+        }
+        logSingleChange(Map.of(name.toLowerCase(), updated), definitions);
+        tables.put(name.toLowerCase(), store(updated));
+        reclaimPages();
+    }
+
+    /** One slot an insert, update, or delete touched. */
+    public record Write(int position, Row previous, Row next) {}
+
     /** Drops the named index and returns the column it covered. */
     public String dropIndex(String name) {
         requireOpen();
@@ -272,6 +295,37 @@ public final class Database implements AutoCloseable {
             recovery.append(entry);
         } catch (IOException e) {
             throw new UncheckedIOException("Could not write the recovery log: " + e.getMessage(), e);
+        }
+    }
+
+    private void edit(String tableName, Write write, List<Runnable> undo) {
+        for (IndexDefinition definition : definitions.values()) {
+            if (!definition.tableName().equalsIgnoreCase(tableName)) continue;
+            ColumnIndex tree = trees.get(definition.name().toLowerCase());
+            int column = table(tableName).columnIndex(definition.column());
+            Object previous = write.previous() == null ? null : write.previous().valueAt(column);
+            Object next = write.next() == null ? null : write.next().valueAt(column);
+            if (write.previous() != null && write.next() != null && sameKey(previous, next)) continue;
+            if (write.previous() != null) {
+                tree.remove(previous, write.position());
+                Object removed = previous;
+                undo.add(() -> tree.add(removed, write.position(), definition.column()));
+            }
+            if (write.next() != null) {
+                tree.add(next, write.position(), definition.column());
+                Object added = next;
+                undo.add(() -> tree.remove(added, write.position()));
+            }
+        }
+    }
+
+    /** The index treats 30 and 30.0 as one key. NULL matches only NULL. */
+    private static boolean sameKey(Object left, Object right) {
+        if (NullValue.isNull(left) || NullValue.isNull(right)) return NullValue.isNull(left) && NullValue.isNull(right);
+        try {
+            return Values.compare(left, right) == 0;
+        } catch (IllegalArgumentException incompatible) {
+            return false;
         }
     }
 

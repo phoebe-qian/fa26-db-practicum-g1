@@ -64,7 +64,7 @@ public final class TablePages implements AutoCloseable {
             freePages.addAll(pages);
             throw e;
         }
-        Reference reference = new Reference(table.schema(), table.rows().size(), data.length, pages);
+        Reference reference = new Reference(table.schema(), table.slotCount(), data.length, pages);
         versions.add(reference);
         return reference;
     }
@@ -79,16 +79,18 @@ public final class TablePages implements AutoCloseable {
             try (var page = pool.fetchPage(id)) { page.read().get(data, offset, count); }
             offset += count;
         }
-        List<Row> rows = new ArrayList<>(reference.rowCount());
+        List<Row> slots = new ArrayList<>(reference.rowCount());
+        List<Boolean> live = new ArrayList<>(reference.rowCount());
         try (var input = new DataInputStream(new ByteArrayInputStream(data))) {
             for (int r = 0; r < reference.rowCount(); r++) {
+                live.add(input.readBoolean());
                 List<Object> values = new ArrayList<>(reference.schema().size());
                 for (int c = 0; c < reference.schema().size(); c++) values.add(readValue(input));
-                rows.add(new Row(values));
+                slots.add(new Row(values));
             }
             if (input.available() != 0) throw new IOException("Unexpected bytes after table rows");
         }
-        return new Table(reference.schema(), rows);
+        return new Table(reference.schema(), slots, live);
     }
 
     /** Retain current and transaction-snapshot versions; recycle all other pages. */
@@ -107,8 +109,9 @@ public final class TablePages implements AutoCloseable {
     private static byte[] encode(Table table) throws IOException {
         var bytes = new ByteArrayOutputStream();
         try (var output = new DataOutputStream(bytes)) {
-            for (Row row : table.rows()) {
-                for (Object value : row.values()) {
+            for (int i = 0; i < table.slotCount(); i++) {
+                output.writeBoolean(table.present(i));
+                for (Object value : table.slot(i).values()) {
                     if (NullValue.isNull(value)) output.writeByte(0);
                     else if (value instanceof Long number) { output.writeByte(1); output.writeLong(number); }
                     else if (value instanceof Double number) { output.writeByte(2); output.writeDouble(number); }

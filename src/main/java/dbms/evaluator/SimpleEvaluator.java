@@ -81,7 +81,7 @@ public final class SimpleEvaluator implements Evaluator {
         Table input = database.table(plan.tableName());
         List<String> columns = plan.columns().isEmpty()
                 ? input.schema().stream().map(Column::name).toList() : plan.columns();
-        List<Row> rows = new ArrayList<>(input.rows());
+        List<Row> rows = new ArrayList<>();
         for (List<ExpressionAst> row : plan.rows()) {
             if (columns.size() != row.size()) {
                 throw new IllegalArgumentException("INSERT column and value counts do not match");
@@ -97,15 +97,27 @@ public final class SimpleEvaluator implements Evaluator {
             }
             rows.add(new Row(values));
         }
-        Table updated = new Table(input.schema(), rows);
-        database.replaceTable(plan.tableName(), updated);
+        List<Row> slots = new ArrayList<>(input.slots());
+        List<Boolean> live = new ArrayList<>(input.live());
+        List<Database.Write> writes = new ArrayList<>();
+        for (Row row : rows) {
+            writes.add(new Database.Write(slots.size(), null, row));
+            slots.add(row);
+            live.add(true);
+        }
+        Table updated = new Table(input.schema(), slots, live);
+        database.applyWrite(plan.tableName(), updated, writes);
         return updated;
     }
 
     private Table update(UpdatePlan plan, Database database) {
         Table input = database.table(plan.tableName());
-        List<Row> rows = input.rows().stream().map(row -> {
-            if (!matches(plan.where(), row, input)) return row;
+        List<Row> slots = new ArrayList<>(input.slots());
+        List<Database.Write> writes = new ArrayList<>();
+        for (int i = 0; i < slots.size(); i++) {
+            if (!input.present(i)) continue;
+            Row row = slots.get(i);
+            if (!matches(plan.where(), row, input)) continue;
             List<Object> values = new ArrayList<>(row.values());
             for (AssignmentAst assignment : plan.assignments()) {
                 int columnIndex = input.columnIndex(assignment.columnName());
@@ -113,19 +125,28 @@ public final class SimpleEvaluator implements Evaluator {
                 checkType(input.schema().get(columnIndex), value);
                 values.set(columnIndex, value);
             }
-            return new Row(values);
-        }).toList();
-        Table updated = new Table(input.schema(), rows);
-        database.replaceTable(plan.tableName(), updated);
+            Row updatedRow = new Row(values);
+            slots.set(i, updatedRow);
+            writes.add(new Database.Write(i, row, updatedRow));
+        }
+        Table updated = new Table(input.schema(), slots, input.live());
+        database.applyWrite(plan.tableName(), updated, writes);
         return updated;
     }
 
     private Table delete(DeletePlan plan, Database database) {
         Table input = database.table(plan.tableName());
-        List<Row> rows = input.rows().stream()
-                .filter(row -> !matches(plan.where(), row, input)).toList();
-        Table updated = new Table(input.schema(), rows);
-        database.replaceTable(plan.tableName(), updated);
+        List<Boolean> live = new ArrayList<>(input.live());
+        List<Database.Write> writes = new ArrayList<>();
+        for (int i = 0; i < input.slotCount(); i++) {
+            if (!input.present(i)) continue;
+            Row row = input.slot(i);
+            if (!matches(plan.where(), row, input)) continue;
+            live.set(i, false);
+            writes.add(new Database.Write(i, row, null));
+        }
+        Table updated = new Table(input.schema(), input.slots(), live);
+        database.applyWrite(plan.tableName(), updated, writes);
         return updated;
     }
 
@@ -157,7 +178,7 @@ public final class SimpleEvaluator implements Evaluator {
         Table table = database.table(plan.tableName());
         List<Row> rows = database.index(plan.tableName(), plan.column()).orElseThrow()
                 .range(plan.low(), plan.lowInclusive(), plan.high(), plan.highInclusive())
-                .stream().map(table.rows()::get).toList();
+                .stream().map(table::slot).toList();
         return new Table(table.schema(), rows);
     }
 
@@ -491,7 +512,7 @@ public final class SimpleEvaluator implements Evaluator {
         List<Row> rows = new ArrayList<>();
         if (database.index(tableName, column).isPresent()) {
             for (int position : database.index(tableName, column).orElseThrow().positionsInKeyOrder()) {
-                rows.add(raw.rows().get(position));
+                rows.add(raw.slot(position));
             }
         } else {
             rows.addAll(raw.rows());
@@ -541,7 +562,7 @@ public final class SimpleEvaluator implements Evaluator {
         for (Row outerRow : outer.rows()) {
             Object key = outerRow.valueAt(outerKey);
             if (NullValue.isNull(key)) continue;
-            List<Row> found = index.range(key, true, key, true).stream().map(innerRaw.rows()::get).toList();
+            List<Row> found = index.range(key, true, key, true).stream().map(innerRaw::slot).toList();
             Table batch = new Table(innerRaw.schema(), found);
             if (residual != null) batch = new Table(batch.schema(), keep(residual, batch));
             for (Row innerRow : batch.qualifiedBy(innerName).rows()) {
