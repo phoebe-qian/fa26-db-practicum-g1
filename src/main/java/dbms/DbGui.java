@@ -30,7 +30,7 @@ public final class DbGui extends JFrame {
     private final Evaluator evaluator = new SimpleEvaluator();
 
     private final JTextArea sqlArea = new JTextArea(4, 60);
-    private final JTextArea history = new JTextArea();
+    private final HistoryView history = new HistoryView();
     private final PlanTreePanel planTree = new PlanTreePanel();
 
     public DbGui(Path csvPath) throws IOException {
@@ -42,7 +42,7 @@ public final class DbGui extends JFrame {
 
         loadCsv(csvPath);
         buildUi();
-        appendHistory("Loaded 'data' from " + csvPath);
+        history.showStartup("Loaded 'data' from " + csvPath);
     }
 
     private void buildUi() {
@@ -53,15 +53,12 @@ public final class DbGui extends JFrame {
 
         runButton.addActionListener(e -> runSql());
         clearButton.addActionListener(e -> {
-            history.setText("");
+            history.clear();
             planTree.setPlan(null);
         });
         uploadCsvButton.addActionListener(e -> uploadCsv());
         exportCsvButton.addActionListener(e -> exportCsv());
 
-        history.setEditable(false);
-        history.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
-        history.setLineWrap(false);
         JScrollPane historyScroll = new JScrollPane(history);
         historyScroll.setBorder(BorderFactory.createTitledBorder("History"));
 
@@ -95,11 +92,13 @@ public final class DbGui extends JFrame {
     private void runSql() {
         String sql = sqlArea.getText().trim();
         if (sql.isEmpty()) {
-            appendHistory("Enter a SQL statement first.");
+            history.addNote("Enter a SQL statement first.");
             return;
         }
         StringBuilder remaining = new StringBuilder();
         boolean failed = false;
+        int block = history.beginBlock();
+        boolean first = true;
         for (String part : sql.split(";")) {
             String statement = part.trim();
             if (statement.isEmpty()) continue;
@@ -108,19 +107,28 @@ public final class DbGui extends JFrame {
                 remaining.append(statement).append(";");
                 continue;
             }
-            String shown = statement + ";";
+            if (!first) history.gap();
+            first = false;
             try {
                 planTree.setPlan(null);
                 Plan plan = planner.plan(parser.parse(statement), database);
                 planTree.setPlan(plan);
                 Table result = evaluator.evaluate(plan, database);
-                appendHistory(shown + System.lineSeparator() + formatGrid(result));
+                List<String> lines = planLines(result);
+                if (HistoryView.options(lines).isEmpty()) history.addQuery(statement, formatGrid(result));
+                else history.addExplain(statement, lines);
             } catch (RuntimeException e) {
-                appendHistory(shown + System.lineSeparator() + "Error: " + e.getMessage());
+                history.addError(statement, e.getMessage());
                 failed = true;
             }
         }
         sqlArea.setText(remaining.toString());
+        history.reveal(block);
+    }
+
+    private static List<String> planLines(Table result) {
+        if (result.schema().size() != 1 || !result.schema().get(0).name().equals("plan")) return List.of();
+        return result.rows().stream().map(row -> String.valueOf(row.valueAt(0))).toList();
     }
 
     private void uploadCsv() {
@@ -130,7 +138,7 @@ public final class DbGui extends JFrame {
         chooser.setAcceptAllFileFilterUsed(true);
         int result = chooser.showOpenDialog(this);
         if (result != JFileChooser.APPROVE_OPTION) {
-            appendHistory("No CSV file selected.");
+            history.addNote("No CSV file selected.");
             return;
         }
 
@@ -139,7 +147,7 @@ public final class DbGui extends JFrame {
                 "Enter the table name to load the CSV into:",
                 "data");
         if (tableName == null || tableName.trim().isEmpty()) {
-            appendHistory("CSV upload cancelled: no table name supplied.");
+            history.addNote("CSV upload cancelled: no table name supplied.");
             return;
         }
 
@@ -152,7 +160,7 @@ public final class DbGui extends JFrame {
                     JOptionPane.WARNING_MESSAGE);
             replace = replaceChoice == JOptionPane.YES_OPTION;
             if (!replace) {
-                appendHistory("CSV upload cancelled: existing table was kept.");
+                history.addNote("CSV upload cancelled: existing table was kept.");
                 return;
             }
         }
@@ -164,15 +172,15 @@ public final class DbGui extends JFrame {
             } else {
                 database.addTable(tableName, loaded);
             }
-            appendHistory("Loaded CSV from " + csvPath + " into table '" + tableName + "'.");
+            history.addNote("Loaded CSV from " + csvPath + " into table '" + tableName + "'.");
         } catch (IOException | RuntimeException ex) {
-            appendHistory("Error: " + ex.getMessage());
+            history.addFailure("Error: " + ex.getMessage());
         }
     }
 
     private void exportCsv() {
         if (database.tableNames().isEmpty()) {
-            appendHistory("No tables are available to export.");
+            history.addNote("No tables are available to export.");
             return;
         }
 
@@ -193,19 +201,10 @@ public final class DbGui extends JFrame {
                 JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
         try {
             new CsvExporter().export(database.table(tableName), csvPath);
-            appendHistory("Exported table '" + tableName + "' to " + csvPath + ".");
+            history.addNote("Exported table '" + tableName + "' to " + csvPath + ".");
         } catch (IOException | RuntimeException exception) {
-            appendHistory("Error exporting CSV: " + exception.getMessage());
+            history.addFailure("Error exporting CSV: " + exception.getMessage());
         }
-    }
-
-    private void appendHistory(String block) {
-        if (history.getDocument().getLength() > 0) {
-            history.append(System.lineSeparator());
-        }
-        history.append(block);
-        history.append(System.lineSeparator());
-        history.setCaretPosition(history.getDocument().getLength());
     }
 
     private static String formatGrid(Table table) {

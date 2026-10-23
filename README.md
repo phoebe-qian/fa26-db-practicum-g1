@@ -65,7 +65,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 **Queries**
 
 - SELECT columns or `*`, and SELECT DISTINCT
-- FROM one table, or an inner equi-join of two named tables: `SELECT ... FROM a JOIN b ON a.x = b.y`. Other joins are rejected
+- FROM one table, or an inner join of two named tables on one comparison: `SELECT ... FROM a JOIN b ON a.x = b.y`. The comparison can be `=`, `!=`, `<`, `<=`, `>`, or `>=`. Other joins are rejected
 - WHERE with one comparison (`= != > >= < <=`) or a boolean expression (AND/OR/NOT, BETWEEN). NULL makes a comparison unknown and the row is dropped
 - Unknown table and column names error before the query runs
 - ORDER BY with multiple keys and ASC/DESC
@@ -77,7 +77,12 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 - A single-table WHERE uses an index only when that column has one. It can serve `=`, a range, or BETWEEN. AND uses the cheapest such clause and filters the rest. OR, NOT, and `<>` scan
 - The planner prices a full scan against an index lookup and runs the cheaper plan. The weights are PostgreSQL's, rescaled so a row costs 1
-- EXPLAIN SELECT returns the plan without running the query, one step per line, with that estimated cost
+- EXPLAIN SELECT returns the plan without running the query. A single-table plan is one step per line, with that step's estimated cost
+- An equality join is priced as a nested loop and an index nested loop in both read orders, plus a hash join that builds on the smaller side. That side is the estimated rows after a single-table filter. The estimate shrinks only when the filtered column has an index (`table rows / distinct values`); otherwise it stays at the table size. The cheapest plan runs
+- Index nested loop is legal only when the inner join column has an index. `<`, `>`, `<=`, `>=`, and `!=` are nested loop only
+- A WHERE predicate that names one table runs on that table before the join. A predicate that names both tables, including an OR across both, stays on the joined rows
+- EXPLAIN lists the cheaper nested loop, the cheaper index nested loop, and each other legal join, cheapest first. A tie lists the order that runs. The steps under a join show the cost of one pass and, when a step runs more than once, how many times. The one that runs is marked. The window opens that plan and leaves the others closed. EXPLAIN does not run the candidates
+- Join result columns follow the written table order, including when the other table is read first
 
 **REPL**
 

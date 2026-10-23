@@ -52,6 +52,11 @@ public final class Database {
         return find(tableName, column).map(definition -> trees.get(definition.name().toLowerCase()));
     }
 
+    /** The index name on this column, when one was created. */
+    public Optional<String> indexName(String tableName, String column) {
+        return find(tableName, column).map(IndexDefinition::name);
+    }
+
     /** Stores the definition and builds its tree. A second index on the same column is an error. */
     public void createIndex(String name, String tableName, String column, boolean unique) {
         String key = name.toLowerCase();
