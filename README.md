@@ -29,6 +29,15 @@ IMPORT "data/sample-5-ppl.csv" TO people
 EXPORT people TO "data/export.csv"
 ```
 
+The terminal and window use a temporary page file and a 64-page buffer pool (256 KB of cached page data).
+Use `--buffer-pages <positive count>` to change its capacity, for example:
+
+```
+mvn -q exec:java -Dexec.args="--buffer-pages 2 --csv data/sample-5-ppl.csv"
+```
+
+The file is deleted on normal session close. Tables do not survive a restart; use EXPORT to save them.
+
 ## Issues, branches, and PRs
 
 Name your branch `GitHubUsername/feature-short-name` when working on your issue (ex: `PeterFavero/boolean-where`).
@@ -90,6 +99,41 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 **REPL**
 
 - Line-oriented REPL
+
+**Storage and buffer pool**
+
+- `dbms.storage.FilePageStore` allocates zero-filled 4 KB pages and reads/writes them by page number in one file. Files can be reopened; incomplete page files are rejected
+- `BufferPool` caches a configurable number of pages from one `PageStore`, using LRU eviction among unpinned pages. `fetchPage` returns an `AutoCloseable` handle; close every handle to unpin its page. `read()` returns a read-only buffer, and `write()` marks the page dirty and returns a writable buffer. Buffer views are valid only while their handle is open
+- Dirty pages are written before eviction. `flushAll()` and pool close write dirty pages and force the store; both require all handles to be closed. A full pool with every page pinned fails without eviction. The caller owns the store and closes it after the pool. Access is single-threaded; all existing-page reads/writes must go through the pool while it is active
+- The terminal and window store table rows through `TablePages`, which encodes NULLs, numbers, and UTF-8 text across pages, including values larger than one page. SQL reads fetch those pages through the pool, then materialize a `Table` for the existing evaluator. Index trees, schemas, query results, and the GUI's startup snapshot remain in memory; pool capacity limits cached page bytes, not total process memory
+- Writes create new table versions. BEGIN retains the previous page references; ROLLBACK restores them and rebuilds indexes. Pages from versions no longer needed by the catalog or transaction are recycled. COMMIT keeps the new version and the existing in-memory commit record; it does not provide crash recovery
+- Java callers can use `Database.temporary(capacity)` or `new Database(pageStore, capacity)` for page-backed queries. The database owns and closes that store. The no-argument `Database()` retains the original in-memory mode. `bufferStatistics()` reports hits, misses, evictions, writes, and occupancy for buffered databases
+
+For example, this writes a page that can be read after reopening the file:
+
+```java
+try (var store = new FilePageStore(Path.of("pages.db"));
+     var pool = new BufferPool(store, 16)) {
+    long id = store.allocatePage();
+    try (var page = pool.fetchPage(id)) {
+        page.write().putInt(0, 42);
+    }
+    pool.flushAll();
+}
+```
+
+SQL uses the same storage path in a session with `--buffer-pages 1`:
+
+```sql
+CREATE TABLE people (id INTEGER, name TEXT);
+INSERT INTO people VALUES (1, 'Ada'), (2, 'Lin');
+BEGIN;
+UPDATE people SET name = 'Bea' WHERE id = 2;
+ROLLBACK;
+SELECT name FROM people ORDER BY id;
+-- Ada
+-- Lin
+```
 
 ### To-be supported
 
