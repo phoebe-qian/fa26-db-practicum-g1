@@ -88,6 +88,12 @@ public final class DbGui extends JFrame {
         Container content = getContentPane();
         content.setLayout(new BorderLayout(10, 10));
         history.onSelect(planTree::setPlan);
+        planTree.configure(database, plan -> {
+            Table result = evaluator.evaluate(plan, database);
+            int block = history.beginBlock();
+            history.addQuery("Run edited plan", formatGrid(result), plan);
+            history.reveal(block);
+        });
         historyScroll.setMinimumSize(new Dimension(0, 0));
         planTree.setMinimumSize(new Dimension(0, 0));
         JSplitPane results = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, historyScroll, planTree);
