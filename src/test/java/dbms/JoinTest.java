@@ -5,12 +5,70 @@ import dbms.evaluator.SimpleEvaluator;
 import dbms.parser.JSqlParserAdapter;
 import dbms.planner.SimplePlanner;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class JoinTest {
+    @ParameterizedTest
+    @CsvSource({
+            "=, bx by cx cy",
+            "<, ax ay az bz cz",
+            ">, dx dy dz",
+            "<=, ax ay az bx by bz cx cy cz",
+            ">=, bx by cx cy dx dy dz",
+            "!=, ax ay az bz cz dx dy dz"
+    })
+    void comparisonsPreserveDuplicateMatches(String operator, String matches) {
+        Database db = new Database();
+        run(db, "CREATE TABLE a (value INTEGER, label TEXT)");
+        run(db, "CREATE TABLE b (value INTEGER, label TEXT)");
+        run(db, "INSERT INTO a VALUES (1, 'a'), (2, 'b'), (2, 'c'), (4, 'd'), (NULL, 'null-left')");
+        run(db, "INSERT INTO b VALUES (2, 'x'), (2, 'y'), (3, 'z'), (NULL, 'null-right')");
+
+        Table result = run(db, "SELECT a.label, b.label FROM a JOIN b ON a.value "
+                + operator + " b.value ORDER BY a.label, b.label");
+
+        List<Row> expected = Arrays.stream(matches.split(" "))
+                .map(pair -> new Row(List.of(pair.substring(0, 1), pair.substring(1))))
+                .toList();
+        assertEquals(expected, result.rows());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"=, 1, 2", "<, 3, 2", ">, 1, 2", "<=, 3, 2", ">=, 1, 2", "!=, 2, 2"})
+    void comparisonsDropUnmatchedRows(String operator, int left, int right) {
+        Database db = new Database();
+        run(db, "CREATE TABLE a (value INTEGER)");
+        run(db, "CREATE TABLE b (value INTEGER)");
+        run(db, "INSERT INTO a VALUES (" + left + ")");
+        run(db, "INSERT INTO b VALUES (" + right + ")");
+
+        assertTrue(run(db, "SELECT * FROM a JOIN b ON a.value " + operator + " b.value").rows().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"=", "<", ">", "<=", ">=", "!="})
+    void comparisonsWithEmptyInputsPreserveSchema(String operator) {
+        for (String populated : List.of("neither", "a", "b")) {
+            Database db = new Database();
+            run(db, "CREATE TABLE a (value INTEGER)");
+            run(db, "CREATE TABLE b (value INTEGER)");
+            if (!populated.equals("neither")) run(db, "INSERT INTO " + populated + " VALUES (2)");
+
+            Table result = run(db, "SELECT * FROM a JOIN b ON a.value " + operator + " b.value");
+
+            assertTrue(result.rows().isEmpty(), populated);
+            assertEquals(List.of(new Column("a.value", ColumnType.INTEGER),
+                    new Column("b.value", ColumnType.INTEGER)), result.schema());
+        }
+    }
+
     private static Table run(Database database, String sql) {
         var ast = new JSqlParserAdapter().parse(sql);
         return new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast), database);
