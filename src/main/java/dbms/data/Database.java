@@ -15,8 +15,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+/** The tables and indexes, the open transaction, and, after {@link #recover}, the durable log of committed changes. */
 public final class Database implements AutoCloseable {
-    private record IndexDefinition(String name, String tableName, String column, boolean unique) {}
+    /** What an index covers. Saved and logged instead of its tree, which can be rebuilt from the rows. */
+    record IndexDefinition(String name, String tableName, String column, boolean unique) {}
     private record StoredTable(Table memory, TablePages.Reference pages) { }
 
     private final Map<String, StoredTable> tables = new LinkedHashMap<>();
@@ -33,6 +35,8 @@ public final class Database implements AutoCloseable {
     /** The index definitions as of BEGIN; null when no transaction is open. */
     private Map<String, IndexDefinition> snapshotDefinitions;
     private long transactionId;
+    /** Where committed changes are made durable; null for a database that lives only in memory. */
+    private RecoveryManager recovery;
 
     /** In-memory mode, retained for callers that supply immutable Table fixtures. */
     public Database() { storage = null; }
@@ -59,8 +63,25 @@ public final class Database implements AutoCloseable {
         return storage == null ? Optional.empty() : Optional.of(storage.statistics());
     }
 
+    /**
+     * Rebuilds this database from the log at {@code logPath}, and from here on writes every committed change
+     * there before installing it. Work that never committed before the crash is gone.
+     */
+    public void recover(Path logPath) throws IOException {
+        requireOpen();
+        RecoveryManager manager = new RecoveryManager(logPath);
+        manager.recover(this::apply);
+        for (IndexDefinition definition : definitions.values()) {
+            Table table = load(tables.get(definition.tableName().toLowerCase()));
+            trees.put(definition.name().toLowerCase(), tree(table, definition));
+        }
+        recovery = manager;
+    }
+
+    /** Adds a table under this name. Outside a transaction it is logged first. */
     public void addTable(String name, Table table) {
         requireOpen();
+        logSingleChange(Map.of(name.toLowerCase(), table), definitions);
         tables.put(name.toLowerCase(), store(table));
         reclaimPages();
     }
@@ -116,6 +137,7 @@ public final class Database implements AutoCloseable {
         String key = name.toLowerCase();
         table(name);
         Map<String, ColumnIndex> rebuilt = treesFor(key, table);
+        logSingleChange(Map.of(key, table), definitions);
         tables.put(key, store(table));
         trees.putAll(rebuilt);
         reclaimPages();
@@ -144,15 +166,22 @@ public final class Database implements AutoCloseable {
                     "Column \"" + column + "\" of table \"" + tableName + "\" already has an index");
         }
         ColumnIndex tree = new ColumnIndex(table, position, unique);
-        definitions.put(key, new IndexDefinition(name, tableName, column, unique));
+        Map<String, IndexDefinition> withIndex = new LinkedHashMap<>(definitions);
+        withIndex.put(key, new IndexDefinition(name, tableName, column, unique));
+        logSingleChange(Map.of(), withIndex);
+        definitions.put(key, withIndex.get(key));
         trees.put(key, tree);
     }
 
     /** Drops the named index and returns the column it covered. */
     public String dropIndex(String name) {
         requireOpen();
-        IndexDefinition definition = definitions.remove(name.toLowerCase());
+        IndexDefinition definition = definitions.get(name.toLowerCase());
         if (definition == null) throw new IllegalArgumentException("Index \"" + name + "\" does not exist");
+        Map<String, IndexDefinition> withoutIndex = new LinkedHashMap<>(definitions);
+        withoutIndex.remove(name.toLowerCase());
+        logSingleChange(Map.of(), withoutIndex);
+        definitions.remove(name.toLowerCase());
         trees.remove(name.toLowerCase());
         return definition.column();
     }
@@ -175,9 +204,19 @@ public final class Database implements AutoCloseable {
         if (snapshot != null) changes.add(change);
     }
 
-    /** Keeps the open transaction's changes and appends its record to the log. */
+    /**
+     * Keeps the open transaction's changes and appends its record to the log. With a recovery log, the changes are
+     * durable first; if that write fails, the transaction stays open and nothing is committed.
+     */
     public void commit() {
         requireTransaction("COMMIT");
+        if (recovery != null) {
+            Map<String, Table> changed = new LinkedHashMap<>();
+            for (Map.Entry<String, StoredTable> table : tables.entrySet()) {
+                if (snapshot.get(table.getKey()) != table.getValue()) changed.put(table.getKey(), load(table.getValue()));
+            }
+            append(new RecoveryManager.Entry(transactionId, changes, changed, definitions.values()));
+        }
         log.add(new CommitRecord(transactionId, changes));
         snapshot = null;
         snapshotDefinitions = null;
@@ -205,6 +244,36 @@ public final class Database implements AutoCloseable {
 
     /** The committed records, oldest first. */
     public List<CommitRecord> log() { requireOpen(); return List.copyOf(log); }
+
+    /** Replays one logged change. The caller rebuilds the trees once all of them are in. */
+    private void apply(RecoveryManager.Entry entry) {
+        for (Map.Entry<String, Table> table : entry.tables().entrySet()) {
+            tables.put(table.getKey(), store(table.getValue()));
+        }
+        definitions.clear();
+        for (IndexDefinition definition : entry.indexes()) {
+            definitions.put(definition.name().toLowerCase(), definition);
+        }
+        if (entry.transactionId() != RecoveryManager.NO_TRANSACTION) {
+            log.add(new CommitRecord(entry.transactionId(), entry.changes()));
+            transactionId = entry.transactionId();
+        }
+    }
+
+    /** Logs a change made outside a transaction, which commits by itself. A transaction logs at COMMIT instead. */
+    private void logSingleChange(Map<String, Table> changed, Map<String, IndexDefinition> indexes) {
+        if (recovery == null || snapshot != null) return;
+        append(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(), changed, indexes.values()));
+    }
+
+    /** Writes one entry to the recovery log, reporting a failed write as unchecked like other statement errors. */
+    private void append(RecoveryManager.Entry entry) {
+        try {
+            recovery.append(entry);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not write the recovery log: " + e.getMessage(), e);
+        }
+    }
 
     private Optional<IndexDefinition> find(String tableName, String column) {
         requireOpen();
