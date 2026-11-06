@@ -183,7 +183,10 @@ public final class Database implements AutoCloseable {
         table(name);
         List<Runnable> undo = new ArrayList<>();
         try {
-            for (Write write : writes) edit(name, write, undo);
+            // Drop every old key before inserting any new one, so a row may take a key
+            // that another row in this same statement is leaving.
+            for (Write write : writes) edit(name, write, undo, false);
+            for (Write write : writes) edit(name, write, undo, true);
         } catch (RuntimeException failure) {
             for (int i = undo.size() - 1; i >= 0; i--) undo.get(i).run();
             throw failure;
@@ -298,7 +301,8 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    private void edit(String tableName, Write write, List<Runnable> undo) {
+    /** {@code insert} is the second pass. The first pass only removes keys this statement is leaving. */
+    private void edit(String tableName, Write write, List<Runnable> undo, boolean insert) {
         for (IndexDefinition definition : definitions.values()) {
             if (!definition.tableName().equalsIgnoreCase(tableName)) continue;
             ColumnIndex tree = trees.get(definition.name().toLowerCase());
@@ -306,12 +310,12 @@ public final class Database implements AutoCloseable {
             Object previous = write.previous() == null ? null : write.previous().valueAt(column);
             Object next = write.next() == null ? null : write.next().valueAt(column);
             if (write.previous() != null && write.next() != null && sameKey(previous, next)) continue;
-            if (write.previous() != null) {
+            if (!insert && write.previous() != null) {
                 tree.remove(previous, write.position());
                 Object removed = previous;
                 undo.add(() -> tree.add(removed, write.position(), definition.column()));
             }
-            if (write.next() != null) {
+            if (insert && write.next() != null) {
                 tree.add(next, write.position(), definition.column());
                 Object added = next;
                 undo.add(() -> tree.remove(added, write.position()));
