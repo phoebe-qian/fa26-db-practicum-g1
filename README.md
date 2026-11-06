@@ -68,7 +68,8 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 **Queries**
 
 - SELECT columns or `*`, and SELECT DISTINCT
-- FROM one table, or an [INNER], LEFT [OUTER], RIGHT [OUTER], and FULL [OUTER] join of two named tables on one comparison: `SELECT ... FROM a JOIN b ON a.x = b.y`. The comparison can be `=`, `!=`, `<`, `<=`, `>`, or `>=`. Other joins are rejected
+- FROM one table, or a join of two named tables on one comparison: `SELECT ... FROM a JOIN b ON a.x = b.y`. The join can be `[INNER] JOIN`, `LEFT [OUTER] JOIN`, `RIGHT [OUTER] JOIN`, or `FULL [OUTER] JOIN`. The comparison can be `=`, `!=`, `<`, `<=`, `>`, or `>=`. Other joins (CROSS, NATURAL, comma, USING, more than one join) are rejected
+- An outer join keeps the unmatched rows of its preserved side: the left table for LEFT, the right table for RIGHT, both for FULL. Each unmatched row appears once, with NULL in every column of the other table. A row whose join key is NULL never matches, so it is kept as unmatched. Matched rows are returned as in an inner join, including duplicate matches.For example, `SELECT people.name, orders.item FROM people LEFT JOIN orders ON people.id = orders.person_id` lists a person with no orders once, with a NULL item
 - WHERE with one comparison (`= != > >= < <=`) or a boolean expression (AND/OR/NOT, BETWEEN). NULL makes a comparison unknown and the row is dropped
 - Unknown table and column names error before the query runs
 - ORDER BY with multiple keys and ASC/DESC
@@ -82,9 +83,11 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - The planner prices a full scan against an index lookup and runs the cheaper plan. The weights are PostgreSQL's, rescaled so a row costs 1
 - EXPLAIN SELECT returns the plan without running the query. A single-table plan is one step per line, with that step's estimated cost
 - An equality join is priced as a nested loop and an index nested loop in both read orders, plus a hash join that builds on the smaller side. That side is the estimated rows after a single-table filter. The estimate shrinks only when the filtered column has an index (`table rows / distinct values`); otherwise it stays at the table size. The cheapest plan runs
-- Index nested loop is legal only when the inner join column has an index. `<`, `>`, `<=`, `>=`, and `!=` are nested loop only (for example, `SELECT a.x, b.y FROM a JOIN b ON a.x < b.y`). Nested loops return every matching pair, including duplicate values; unmatched rows and comparisons involving NULL produce no rows for inner joins
-- A WHERE predicate that names one table runs on that table before the join. A predicate that names both tables, including an OR across both, stays on the joined rows
+- Index nested loop is legal only when the inner join column has an index. `<`, `>`, `<=`, `>=`, and `!=` are nested loop only (for example, `SELECT a.x, b.y FROM a JOIN b ON a.x < b.y`). Nested loops return every matching pair, including duplicate values. In an inner join, unmatched rows and comparisons involving NULL produce no rows; in an outer join they produce the padded rows described above
+- In an inner join, a WHERE predicate that names one table runs on that table before the join. In an outer join, such a predicate is pushed below the join only onto a preserved side (LEFT: the left table, RIGHT: the right table). A predicate on the other side, and every predicate in a FULL join, runs on the joined rows, so `LEFT JOIN ... WHERE orders.item IS NULL` finds the unmatched left rows. A predicate that names both tables, including an OR across both, always stays on the joined rows
 - EXPLAIN lists the cheaper nested loop, the cheaper index nested loop, and each other legal join, cheapest first. A tie lists the order that runs. The steps under a join show the cost of one pass and, when a step runs more than once, how many times. The one that runs is marked. The window opens that plan and leaves the others closed. EXPLAIN does not run the candidates
+- An equality outer join is priced and run like an equality inner join: nested loop, index nested loop in both read orders, and hash join. Every method pads unmatched preserved rows, so all of them return the same rows. An index nested loop that preserves its inner table also reads that table once at the end to emit the rows that never matched, and EXPLAIN shows and prices that step as `Emit unmatched <table> rows`
+- EXPLAIN shows the join type on the match, probe, and lookup steps of an outer join (for example `Match people.id = orders.person_id (LEFT join keeps unmatched rows)`)
 - Join result columns follow the written table order, including when the other table is read first
 
 **REPL**

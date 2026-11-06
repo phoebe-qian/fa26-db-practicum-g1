@@ -110,18 +110,24 @@ public final class PlanPrinter {
             steps.addAll(sideSteps(second, 1, costs, database));
             steps.add(charge("Build hash table on " + key(join.condition(), firstName),
                     CostBasedPlanner.perRowCost() * costs.cardinality(first, database), 1));
-            steps.add(charge("Probe hash table with " + key(join.condition(), secondName),
+            steps.add(charge("Probe hash table with " + key(join.condition(), secondName) + keeps(join.type()),
                     CostBasedPlanner.perRowCost() * costs.cardinality(second, database), 1));
         } else if (label.startsWith("Index nested loop")) {
             steps.addAll(sideSteps(first, 1, costs, database));
             double times = costs.cardinality(first, database);
             steps.add(charge("Look up " + key(join.condition(), firstName) + " in "
-                    + indexName(secondName, join.condition(), database),
-                    probeCost(second, secondName, join.condition(), database, costs), times));
+                + indexName(secondName, join.condition(), database) + keeps(join.type()),
+                probeCost(second, secondName, join.condition(), database, costs), times));
             if (second instanceof FilterPlan filter) {
                 steps.add(charge("Filter " + expression(filter.predicate()),
                         matches(second, secondName, join.condition(), database, costs) * CostBasedPlanner.perRowCost(),
                         times));
+            }
+            boolean innerIsLeft = secondName.equalsIgnoreCase(tableName(join.left()));
+            boolean innerPreserved = innerIsLeft ? join.type().preservesLeft() : join.type().preservesRight();
+            if (innerPreserved) {
+                steps.add(charge("Emit unmatched " + secondName + " rows",
+                        CostBasedPlanner.perRowCost() * database.table(secondName).rows().size(), 1));
             }
         } else {
             steps.addAll(sideSteps(first, 1, costs, database));

@@ -167,18 +167,22 @@ public final class SimpleEvaluator implements Evaluator {
         return new Table(input.schema(), keep(plan.predicate(), input));
     }
 
-    /** WHERE keeps a row only when the predicate is TRUE; "unknown" (NULL) drops it. */
     private List<Row> keep(ExpressionAst predicate, Table input) {
         List<Row> rows = new ArrayList<>();
         for (Row row : input.rows()) {
-            Object value = expressions.evaluate(predicate, row, input);
-            if (NullValue.isNull(value)) continue;
-            if (!(value instanceof Boolean result)) {
-                throw new IllegalArgumentException("WHERE expression must evaluate to boolean");
-            }
-            if (result) rows.add(row);
+            if (passes(predicate, row, input)) rows.add(row);
         }
         return rows;
+    }
+
+    /** TRUE keeps the row; "unknown" (NULL) and FALSE drop it. */
+    private boolean passes(ExpressionAst predicate, Row row, Table input) {
+        Object value = expressions.evaluate(predicate, row, input);
+        if (NullValue.isNull(value)) return false;
+        if (!(value instanceof Boolean result)) {
+            throw new IllegalArgumentException("WHERE expression must evaluate to boolean");
+        }
+        return result;
     }
 
     private Table groupBy(GroupByPlan plan, Database database) {
@@ -390,9 +394,6 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table join(JoinPlan plan, Database database) {
-        if (plan.type() != JoinType.INNER && plan.method() != JoinMethod.NESTED_LOOP) {
-            throw new UnsupportedOperationException(plan.type() + " join supports nested loop only");
-        }
         return switch (plan.method()) {
             case HASH -> hashJoin(plan, database);
             case INDEX_NESTED_LOOP -> indexNestedLoop(plan, database);
@@ -433,7 +434,7 @@ public final class SimpleEvaluator implements Evaluator {
 
     /** True when the written left (or right) input keeps its unmatched rows. */
     private static boolean preserves(JoinType type, boolean leftSide) {
-        return type == JoinType.FULL || type == (leftSide ? JoinType.LEFT : JoinType.RIGHT);
+        return leftSide ? type.preservesLeft() : type.preservesRight();
     }
 
     private static Row nulls(Table table) {
@@ -447,21 +448,36 @@ public final class SimpleEvaluator implements Evaluator {
         resolve(plan.condition(), shape);
         Table build = plan.readLeftFirst() ? left : right;
         Table probe = plan.readLeftFirst() ? right : left;
+        boolean keepBuild = preserves(plan.type(), plan.readLeftFirst());
+        boolean keepProbe = preserves(plan.type(), !plan.readLeftFirst());
         int buildKey = keyColumn(build, plan.condition());
         int probeKey = keyColumn(probe, plan.condition());
-        Map<JoinKey, List<Row>> buckets = new LinkedHashMap<>();
-        for (Row row : build.rows()) {
-            Object key = row.valueAt(buildKey);
+        Map<JoinKey, List<Integer>> buckets = new LinkedHashMap<>();
+        for (int i = 0; i < build.rows().size(); i++) {
+            Object key = build.rows().get(i).valueAt(buildKey);
             if (NullValue.isNull(key)) continue; // NULL never shares a bucket
-            buckets.computeIfAbsent(new JoinKey(key), ignored -> new ArrayList<>()).add(row);
+            buckets.computeIfAbsent(new JoinKey(key), ignored -> new ArrayList<>()).add(i);
         }
+        boolean[] buildMatched = new boolean[build.rows().size()];
         List<Row> rows = new ArrayList<>();
         for (Row row : probe.rows()) {
+            boolean probeMatched = false;
             Object key = row.valueAt(probeKey);
-            if (NullValue.isNull(key)) continue;
-            for (Row match : buckets.getOrDefault(new JoinKey(key), List.of())) {
-                Row combined = written(plan.readLeftFirst(), match, row);
-                if (matched(plan.condition(), combined, shape)) rows.add(combined);
+            if (!NullValue.isNull(key)) {
+                for (int i : buckets.getOrDefault(new JoinKey(key), List.of())) {
+                    Row combined = written(plan.readLeftFirst(), build.rows().get(i), row);
+                    if (matched(plan.condition(), combined, shape)) {
+                        rows.add(combined);
+                        probeMatched = true;
+                        buildMatched[i] = true;
+                    }
+                }
+            }
+            if (keepProbe && !probeMatched) rows.add(written(plan.readLeftFirst(), nulls(build), row));
+        }
+        if (keepBuild) {
+            for (int i = 0; i < buildMatched.length; i++) {
+                if (!buildMatched[i]) rows.add(written(plan.readLeftFirst(), build.rows().get(i), nulls(probe)));
             }
         }
         return new Table(shape.schema(), rows);
@@ -483,16 +499,32 @@ public final class SimpleEvaluator implements Evaluator {
         Table shape = joinedShape(leftSchema, rightSchema);
         resolve(plan.condition(), shape);
         ExpressionAst residual = innerPlan instanceof FilterPlan filter ? filter.predicate() : null;
+        boolean keepOuter = preserves(plan.type(), plan.readLeftFirst());
+        boolean keepInner = preserves(plan.type(), !plan.readLeftFirst());
+        boolean[] innerMatched = new boolean[innerRaw.rows().size()];
         List<Row> rows = new ArrayList<>();
         for (Row outerRow : outer.rows()) {
+            boolean outerMatched = false;
             Object key = outerRow.valueAt(outerKey);
-            if (NullValue.isNull(key)) continue;
-            List<Row> found = index.range(key, true, key, true).stream().map(innerRaw.rows()::get).toList();
-            Table batch = new Table(innerRaw.schema(), found);
-            if (residual != null) batch = new Table(batch.schema(), keep(residual, batch));
-            for (Row innerRow : batch.qualifiedBy(innerName).rows()) {
-                Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
-                if (matched(plan.condition(), combined, shape)) rows.add(combined);
+            if (!NullValue.isNull(key)) {
+                for (int position : index.range(key, true, key, true)) {
+                    Row innerRow = innerRaw.rows().get(position);
+                    if (residual != null && !passes(residual, innerRow, innerRaw)) continue;
+                    Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
+                    if (matched(plan.condition(), combined, shape)) {
+                        rows.add(combined);
+                        outerMatched = true;
+                        innerMatched[position] = true;
+                    }
+                }
+            }
+            if (keepOuter && !outerMatched) rows.add(written(plan.readLeftFirst(), outerRow, nulls(innerRaw)));
+        }
+        if (keepInner) {
+            for (int i = 0; i < innerMatched.length; i++) {
+                Row innerRow = innerRaw.rows().get(i);
+                if (innerMatched[i] || (residual != null && !passes(residual, innerRow, innerRaw))) continue;
+                rows.add(written(plan.readLeftFirst(), nulls(outer), innerRow));
             }
         }
         return new Table(shape.schema(), rows);

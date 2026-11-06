@@ -218,12 +218,12 @@ public final class CostBasedPlanner implements Planner {
         List<Priced> priced = new ArrayList<>();
         priced.add(nestedLoop(left, right, true, leftName, rightName, database));
         priced.add(nestedLoop(left, right, false, leftName, rightName, database));
-        if (equality && type == JoinType.INNER) {
+        if (equality) {
             if (database.index(rightName, rightKey.name()).isPresent()) {
-                priced.add(indexLoop(left, right, true, leftName, rightName, rightKey.name(), database));
+                priced.add(indexLoop(left, right, true, leftName, rightName, rightKey.name(), type, database));
             }
             if (database.index(leftName, leftKey.name()).isPresent()) {
-                priced.add(indexLoop(left, right, false, leftName, rightName, leftKey.name(), database));
+                priced.add(indexLoop(left, right, false, leftName, rightName, leftKey.name(), type, database));
             }
             priced.add(hashJoin(left, right, leftName, rightName, database));
         }
@@ -322,7 +322,7 @@ public final class CostBasedPlanner implements Planner {
 
     /** Inner side is the indexed table. {@code readLeftFirst} means the written left table is the outer. */
     private Priced indexLoop(Plan left, Plan right, boolean readLeftFirst, String leftName, String rightName,
-                             String innerColumn, Database database) {
+                             String innerColumn, JoinType type,Database database) {
         Plan outer = readLeftFirst ? left : right;
         Plan inner = readLeftFirst ? right : left;
         String outerName = readLeftFirst ? leftName : rightName;
@@ -333,6 +333,8 @@ public final class CostBasedPlanner implements Planner {
         double perOuter = indexProbe(tableRows) + matches;
         if (inner instanceof FilterPlan) perOuter += matches * CPU_OPERATOR_COST;
         double cost = cost(outer, database) + card(outer, database) * perOuter;
+        boolean innerPreserved = readLeftFirst ? type.preservesRight() : type.preservesLeft();
+        if (innerPreserved) cost += tableRows * CPU_OPERATOR_COST; // final pass emits unmatched inner rows
         return new Priced(JoinMethod.INDEX_NESTED_LOOP, readLeftFirst,
                 "Index nested loop, read " + outerName + " then " + innerName, cost);
     }

@@ -3,6 +3,8 @@ package dbms;
 import dbms.data.Database;
 import dbms.data.NullValue;
 import dbms.data.Row;
+import dbms.data.Column;
+import dbms.data.ColumnType;
 import dbms.data.Table;
 import dbms.evaluator.SimpleEvaluator;
 import dbms.parser.JSqlParserAdapter;
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.ArrayList;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -161,17 +164,27 @@ class JoinOuterTest {
     }
 
     // ---- read order: exercises the "unmatched inner rows" path ----
-    @Test void bothReadOrdersGiveTheSameRows() {
+    @Test void everyMethodAndReadOrderGivesTheSameRows() {
         Database db = seeded();
+        run(db, "INSERT INTO people (id, name) VALUES (NULL, 'NullPerson')");
+        run(db, "INSERT INTO orders (id, person_id, item) VALUES (14, NULL, 'null-order')");
+        run(db, "CREATE INDEX people_idx ON people (id)");
+        run(db, "CREATE INDEX person_idx ON orders (person_id)");
         ExpressionAst on = new BinaryExpressionAst(new ColumnAst("people", "id"),
                 BinaryOperator.EQUAL, new ColumnAst("orders", "person_id"));
+        SimpleEvaluator evaluator = new SimpleEvaluator();
         for (JoinType type : JoinType.values()) {
-            Table first = new SimpleEvaluator().evaluate(new JoinPlan(new ScanPlan("people"),
-                    new ScanPlan("orders"), on, type, JoinMethod.NESTED_LOOP, true, List.of()), db);
-            Table second = new SimpleEvaluator().evaluate(new JoinPlan(new ScanPlan("people"),
-                    new ScanPlan("orders"), on, type, JoinMethod.NESTED_LOOP, false, List.of()), db);
-            assertEquals(sorted(first.rows()), sorted(second.rows()), type.toString());
-            assertEquals(first.schema(), second.schema(), type.toString());
+            Table expected = evaluator.evaluate(new JoinPlan(new ScanPlan("people"), new ScanPlan("orders"),
+                    on, type, JoinMethod.NESTED_LOOP, true, List.of()), db);
+            for (JoinMethod method : JoinMethod.values()) {
+                for (boolean leftFirst : new boolean[] {true, false}) {
+                    Table actual = evaluator.evaluate(new JoinPlan(new ScanPlan("people"), new ScanPlan("orders"),
+                            on, type, method, leftFirst, List.of()), db);
+                    String name = type + " " + method + " leftFirst=" + leftFirst;
+                    assertEquals(sorted(expected.rows()), sorted(actual.rows()), name);
+                    assertEquals(expected.schema(), actual.schema(), name);
+                }
+            }
         }
     }
 
@@ -217,32 +230,8 @@ class JoinOuterTest {
         assertRows(db, SELECT + "FULL JOIN orders" + ON + " WHERE orders.item IS NULL", row("Bea", NULL));
     }
 
-    // ---- planning: outer joins are nested loop only ----
-    @Test void outerJoinStaysNestedLoopEvenWithAnIndex() {
-        Database db = seeded();
-        run(db, "CREATE INDEX person_idx ON orders (person_id)");
-        String left = SELECT + "LEFT JOIN orders" + ON;
-
-        assertEquals(JoinMethod.NESTED_LOOP, findJoin(new CostBasedPlanner().plan(parse(left), db)).method());
-        List<String> lines = explain(db, left);
-        assertTrue(lines.stream().noneMatch(l -> l.startsWith("Index nested loop") || l.startsWith("Hash join")), lines::toString);
-        assertRows(db, left, row("Ada", "pen"), row("Ada", "ink"), row("Lin", "cap"), row("Bea", NULL));
-
-        // sanity: the same query as an inner join still offers the index
-        assertTrue(explain(db, SELECT + "JOIN orders" + ON).stream().anyMatch(l -> l.startsWith("Index nested loop")));
-    }
-
-    @Test void evaluatorRefusesAnOuterJoinWithAnInnerOnlyMethod() {
-        Database db = seeded();
-        ExpressionAst on = new BinaryExpressionAst(new ColumnAst("people", "id"),
-                BinaryOperator.EQUAL, new ColumnAst("orders", "person_id"));
-        JoinPlan hash = new JoinPlan(new ScanPlan("people"), new ScanPlan("orders"), on,
-                JoinType.LEFT, JoinMethod.HASH, true, List.of());
-        assertThrows(UnsupportedOperationException.class, () -> new SimpleEvaluator().evaluate(hash, db));
-    }
-
     // ---- EXPLAIN ----
-    @Test void explainShowsTheJoinTypeAndOnlyNestedLoop() {
+    @Test void explainShowsTheJoinType() {
         Database db = seeded();
         List<String> lines = explain(db, SELECT + "LEFT JOIN orders" + ON);
         assertEquals(1, lines.stream().filter(l -> l.startsWith("Nested loop join, ")).count(), lines::toString);
@@ -253,5 +242,52 @@ class JoinOuterTest {
         // no candidates (SimplePlanner path): the Join line names the type
         String plain = run(db, "EXPLAIN SELECT * FROM people LEFT JOIN orders" + ON, new SimplePlanner()).toString();
         assertTrue(plain.contains("Join (LEFT): people.id = orders.person_id"), plain);
+    }
+
+    /** people ids 0..people-1; order i references person i + offset, so both sides have unmatched rows. */
+    private static Database bulk(int people, int orders, int offset) {
+        Database db = new Database();
+        List<Row> personRows = new ArrayList<>();
+        for (long id = 0; id < people; id++) personRows.add(row(id, "p" + id));
+        List<Row> orderRows = new ArrayList<>();
+        for (long id = 0; id < orders; id++) orderRows.add(row(id, id + offset, "item" + id));
+        db.addTable("people", new Table(List.of(new Column("id", ColumnType.INTEGER),
+                new Column("name", ColumnType.TEXT)), personRows));
+        db.addTable("orders", new Table(List.of(new Column("id", ColumnType.INTEGER),
+                new Column("person_id", ColumnType.INTEGER), new Column("item", ColumnType.TEXT)), orderRows));
+        return db;
+    }
+
+    private static void assertChosenAndCorrect(Database db, String sql, JoinMethod method, int rowCount) {
+        Plan plan = new CostBasedPlanner().plan(parse(sql), db);
+        assertEquals(method, findJoin(plan).method(), sql);
+        Table chosen = new SimpleEvaluator().evaluate(plan, db);
+        Table nested = run(db, sql, new SimplePlanner());
+        assertEquals(rowCount, chosen.rows().size(), sql);
+        assertEquals(sorted(nested.rows()), sorted(chosen.rows()), sql);
+    }
+
+    @Test void outerJoinsUseHashJoinWhenItIsCheaper() {
+        Database db = bulk(100, 100, 50);   // 50 matches, 50 unmatched people, 50 unmatched orders
+        String join = " JOIN orders" + ON;
+        assertChosenAndCorrect(db, SELECT + "LEFT" + join, JoinMethod.HASH, 100);
+        assertChosenAndCorrect(db, SELECT + "RIGHT" + join, JoinMethod.HASH, 100);
+        assertChosenAndCorrect(db, SELECT + "FULL" + join, JoinMethod.HASH, 150);
+        List<String> lines = explain(db, SELECT + "LEFT" + join);
+        assertTrue(lines.stream().anyMatch(l -> l.contains("Probe hash table with")
+                && l.contains("LEFT join keeps unmatched rows")), lines::toString);
+    }
+
+    @Test void outerJoinsUseIndexNestedLoopWhenItIsCheaper() {
+        Database db = bulk(10, 1000, 5);    // 5 matches, 5 unmatched people, 995 unmatched orders
+        run(db, "CREATE INDEX person_idx ON orders (person_id)");
+        String join = " JOIN orders" + ON;
+        assertChosenAndCorrect(db, SELECT + "LEFT" + join, JoinMethod.INDEX_NESTED_LOOP, 10);
+        assertChosenAndCorrect(db, SELECT + "RIGHT" + join, JoinMethod.INDEX_NESTED_LOOP, 1000);
+        assertChosenAndCorrect(db, SELECT + "FULL" + join, JoinMethod.INDEX_NESTED_LOOP, 1005);
+        // the full pass over a preserved inner side is shown only when it happens
+        assertTrue(explain(db, SELECT + "LEFT" + join).stream().noneMatch(l -> l.contains("Emit unmatched")));
+        assertTrue(explain(db, SELECT + "RIGHT" + join).stream()
+                .anyMatch(l -> l.contains("Emit unmatched orders rows")));
     }
 }
