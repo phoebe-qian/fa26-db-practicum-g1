@@ -2,6 +2,8 @@ package dbms;
 
 import dbms.planner.plan.*;
 import dbms.parser.ast.JoinType;
+import dbms.planner.PlanEditor;
+import dbms.data.Database;
 
 import javax.swing.*;
 import java.awt.*;
@@ -10,8 +12,10 @@ import java.awt.event.MouseEvent;
 import java.awt.geom.Ellipse2D;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
+import java.util.Locale;
 
-/** A replaceable logical plan view; each vertex retains its actual Plan for future editing. */
+/** Plan inspection and validated edits of the executable plan behind each vertex. */
 final class PlanTreePanel extends JPanel {
     private static final int NODE_WIDTH = 140;
     private static final int NODE_HEIGHT = 42;
@@ -22,10 +26,26 @@ final class PlanTreePanel extends JPanel {
     private final JTextArea properties = new JTextArea(6, 20);
     private final List<Vertex> vertices = new ArrayList<>();
     private Vertex selected;
+    private final PlanEditor editor = new PlanEditor();
+    private final JPopupMenu implementationPopup = new JPopupMenu();
+    private final JButton reset = new JButton("Reset plan");
+    private final JButton run = new JButton("Run edited plan");
+    private final JLabel estimate = new JLabel(" ");
+    private final JTextArea explanation = new JTextArea(3, 20);
+    private Database database;
+    private Consumer<Plan> onRun;
+    private Plan original;
+    private Plan current;
+    private Vertex dragged;
+    private Vertex dropTarget;
+    private Point pressedAt;
+    private Point dragPoint;
+    private boolean draggedDuringGesture;
+    private PlanEditor.Choice dropPreview;
 
     PlanTreePanel() {
         super(new BorderLayout());
-        setBorder(BorderFactory.createTitledBorder("Logical query plan"));
+        setBorder(BorderFactory.createTitledBorder("Query plan"));
         properties.setEditable(false);
         properties.setLineWrap(true);
         properties.setWrapStyleWord(true);
@@ -38,23 +58,103 @@ final class PlanTreePanel extends JPanel {
         split.setResizeWeight(0.75);
         split.setOneTouchExpandable(true);
         add(split, BorderLayout.CENTER);
-        canvas.addMouseListener(new MouseAdapter() {
-            @Override public void mouseClicked(MouseEvent event) {
-                for (Vertex vertex : vertices) {
-                    if (vertex.shape().contains(event.getPoint())) {
-                        selected = vertex;
-                        properties.setText(describe(vertex.plan));
-                        properties.setCaretPosition(0);
-                        canvas.repaint();
-                        return;
-                    }
+        JPanel controls = new JPanel();
+        controls.setLayout(new BoxLayout(controls, BoxLayout.Y_AXIS));
+        explanation.setEditable(false);
+        explanation.setLineWrap(true);
+        explanation.setWrapStyleWord(true);
+        explanation.setOpaque(false);
+        controls.add(explanation);
+        controls.add(estimate);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        actions.add(reset);
+        actions.add(run);
+        controls.add(actions);
+        add(controls, BorderLayout.SOUTH);
+        reset.addActionListener(e -> showPlan(original));
+        run.addActionListener(e -> {
+            try {
+                editor.validate(current, database);
+                Plan resetTo = original;
+                onRun.accept(current);
+                original = resetTo;
+            } catch (RuntimeException exception) { explanation.setText(exception.getMessage()); }
+        });
+        canvas.setComponentPopupMenu(implementationPopup);
+        canvas.setAutoscrolls(true);
+        MouseAdapter gestures = new MouseAdapter() {
+            @Override public void mousePressed(MouseEvent event) {
+                implementationPopup.setVisible(false);
+                draggedDuringGesture = false;
+                Vertex vertex = vertexAt(event.getPoint());
+                if (vertex != null) select(vertex);
+                if (SwingUtilities.isLeftMouseButton(event) && database != null && PlanEditor.editable(current)) {
+                    dragged = vertex;
+                    pressedAt = event.getPoint();
+                }
+                if (SwingUtilities.isRightMouseButton(event)) {
+                    if (vertex != null) populateImplementations();
+                    else implementationPopup.removeAll();
                 }
             }
-        });
+
+            @Override public void mouseDragged(MouseEvent event) {
+                if (dragged == null || (!draggedDuringGesture && pressedAt.distance(event.getPoint()) < 5)) return;
+                draggedDuringGesture = true;
+                implementationPopup.setVisible(false);
+                dragPoint = event.getPoint();
+                dropTarget = vertexAt(dragPoint);
+                dropPreview = previewDrop(dropTarget);
+                canvas.setCursor(Cursor.getPredefinedCursor(dropPreview.available() ? Cursor.MOVE_CURSOR : Cursor.DEFAULT_CURSOR));
+                explanation.setText(dropPreview.available() ? "Release to " + dropPreview.label().toLowerCase(Locale.ROOT)
+                        : dropPreview.reason());
+                canvas.scrollRectToVisible(new Rectangle(dragPoint.x - 20, dragPoint.y - 20, 40, 40));
+                canvas.repaint();
+            }
+
+            @Override public void mouseReleased(MouseEvent event) {
+                if (dragged != null && draggedDuringGesture) {
+                    Vertex target = vertexAt(event.getPoint());
+                    try {
+                        showPlan(editor.drop(current, dragged.plan, target == null ? null : target.plan, database));
+                    } catch (RuntimeException exception) { explanation.setText("Drop rejected: " + exception.getMessage()); }
+                }
+                clearDrag();
+            }
+
+            @Override public void mouseClicked(MouseEvent event) {
+                if (!SwingUtilities.isLeftMouseButton(event) || draggedDuringGesture) return;
+                Vertex vertex = vertexAt(event.getPoint());
+                if (vertex == null) return;
+                select(vertex);
+                populateImplementations();
+                if (implementationPopup.getComponentCount() > 0 && canvas.isShowing()) {
+                    implementationPopup.show(canvas, event.getX(), event.getY());
+                }
+            }
+        };
+        canvas.addMouseListener(gestures);
+        canvas.addMouseMotionListener(gestures);
         setPlan(null);
     }
 
     void setPlan(Plan plan) {
+        if (plan instanceof ExplainPlan explain) plan = explain.input();
+        original = plan;
+        showPlan(plan);
+    }
+
+    void configure(Database database, Consumer<Plan> onRun) {
+        this.database = database;
+        this.onRun = onRun;
+        updateControls();
+    }
+
+    private void showPlan(Plan plan) {
+        implementationPopup.setVisible(false);
+        implementationPopup.removeAll();
+        clearDrag();
+        current = plan;
         vertices.clear();
         selected = null;
         properties.setText("Click an operator to inspect its properties.");
@@ -78,8 +178,8 @@ final class PlanTreePanel extends JPanel {
             }
             vertices.get(0).left = 20;
             for (Vertex vertex : vertices) {
-                int width = vertex.plan instanceof ScanPlan ? RELATION_DIAMETER : NODE_WIDTH;
-                int height = vertex.plan instanceof ScanPlan ? RELATION_DIAMETER : NODE_HEIGHT;
+                int width = isScan(vertex.plan) ? RELATION_DIAMETER : NODE_WIDTH;
+                int height = isScan(vertex.plan) ? RELATION_DIAMETER : NODE_HEIGHT;
                 vertex.bounds.setBounds(vertex.left + (vertex.width - width) / 2,
                         20 + vertex.depth * LEVEL_HEIGHT, width, height);
                 int left = vertex.left;
@@ -94,6 +194,76 @@ final class PlanTreePanel extends JPanel {
                 .max().orElse(180);
         canvas.setPreferredSize(new Dimension(width, height));
         canvas.revalidate();
+        canvas.repaint();
+        updateControls();
+    }
+
+    private void updateControls() {
+        boolean enabled = database != null && PlanEditor.editable(current);
+        run.setEnabled(enabled && onRun != null);
+        reset.setEnabled(enabled);
+        estimate.setText(" ");
+        explanation.setText(enabled ? "Click a node to choose its implementation. Drag onto a neighboring operation to swap, or drag a filter onto its join input."
+                : "Select a SELECT query to edit its plan.");
+        if (!enabled) return;
+        try {
+            estimate.setText(String.format(Locale.ROOT, "Estimated work: %.2f equivalent row reads", editor.estimate(current, database)));
+        } catch (RuntimeException exception) {
+            run.setEnabled(false);
+            explanation.setText(exception.getMessage());
+        }
+    }
+
+    private Vertex vertexAt(Point point) {
+        return vertices.stream().filter(v -> v.shape().contains(point)).findFirst().orElse(null);
+    }
+
+    private void select(Vertex vertex) {
+        selected = vertex;
+        properties.setText(describe(vertex.plan));
+        properties.setCaretPosition(0);
+        canvas.repaint();
+        updateControls();
+    }
+
+    private void populateImplementations() {
+        implementationPopup.removeAll();
+        if (database == null || selected == null || !PlanEditor.editable(current)) return;
+        Plan root = current;
+        Plan node = selected.plan;
+        try {
+            ButtonGroup group = new ButtonGroup();
+            for (PlanEditor.Choice choice : editor.implementations(root, node, database)) {
+                JRadioButtonMenuItem item = new JRadioButtonMenuItem(choice.label(), choice.label().endsWith("(current)"));
+                item.setEnabled(choice.available());
+                String detail = choice.available()
+                        ? String.format(Locale.ROOT, "Estimated work after edit: %.2f equivalent row reads", choice.cost()) : choice.reason();
+                item.setToolTipText(detail);
+                if (!choice.available()) properties.append("\n\n" + choice.label() + ": " + choice.reason());
+                item.addChangeListener(e -> { if (item.isArmed()) explanation.setText(detail); });
+                item.addActionListener(e -> {
+                    if (current != root) return;
+                    try { showPlan(editor.apply(root, node, choice.label(), database)); }
+                    catch (RuntimeException exception) { explanation.setText(exception.getMessage()); }
+                });
+                group.add(item);
+                implementationPopup.add(item);
+            }
+        } catch (RuntimeException exception) { explanation.setText(exception.getMessage()); }
+    }
+
+    private PlanEditor.Choice previewDrop(Vertex target) {
+        try { return editor.dropChoice(current, dragged.plan, target == null ? null : target.plan, database); }
+        catch (RuntimeException exception) { return new PlanEditor.Choice("Swap operations", null, Double.NaN, exception.getMessage()); }
+    }
+
+    private void clearDrag() {
+        dragged = null;
+        dropTarget = null;
+        dropPreview = null;
+        pressedAt = null;
+        dragPoint = null;
+        canvas.setCursor(Cursor.getDefaultCursor());
         canvas.repaint();
     }
 
@@ -111,14 +281,32 @@ final class PlanTreePanel extends JPanel {
 
     static String label(Plan plan) {
         if (plan instanceof ScanPlan scan) return scan.tableName();
-        if (plan instanceof JoinPlan join && join.type() != JoinType.INNER) return "Join (" + join.type() + ")";
+        if  (plan instanceof ScanPlan scan) return scan.tableName();
+        if (plan instanceof IndexScanPlan scan) return scan.tableName();
+        if (plan instanceof JoinPlan join) {
+          String method = switch (join.method()) {
+              case HASH -> "Hash join";
+              case NESTED_LOOP -> "Nested loop";
+              case INDEX_NESTED_LOOP -> "Index nested loop";
+         };
+      return join.type() == JoinType.INNER ? method : method + " (" + join.type() + ")";
+  }
         return plan.getClass().getSimpleName().replaceFirst("Plan$", "");
     }
+
+    private static boolean isScan(Plan plan) { return plan instanceof ScanPlan || plan instanceof IndexScanPlan; }
 
     private static String describe(Plan plan) {
         String detail;
         if (plan instanceof ScanPlan p) detail = "Table: " + p.tableName();
-           else if (plan instanceof JoinPlan p) detail = "Type: " + p.type() + "\nCondition: " + p.condition();
+        else if (plan instanceof JoinPlan p) detail = "Type: " + p.type()
+                + "\nCondition: " + p.condition()
+                + "\nImplementation: " + p.method()
+                + "\nFirst input: " + (p.readLeftFirst() ? "left" : "right");
+        else if (plan instanceof IndexScanPlan p) detail = "Table: " + p.tableName()
+                + "\nIndex column: " + p.column()
+                + "\nLower bound: " + p.low() + " (inclusive: " + p.lowInclusive() + ")"
+                + "\nUpper bound: " + p.high() + " (inclusive: " + p.highInclusive() + ")";
         else if (plan instanceof FilterPlan p) detail = "Predicate: " + p.predicate();
         else if (plan instanceof ProjectPlan p) detail = "Expressions: " + p.expressions();
         else if (plan instanceof SortPlan p) detail = "Order by: " + p.orderBy();
@@ -143,7 +331,7 @@ final class PlanTreePanel extends JPanel {
         }
 
         Shape shape() {
-            if (plan instanceof ScanPlan) {
+            if (isScan(plan)) {
                 return new Ellipse2D.Double(bounds.x, bounds.y, bounds.width, bounds.height);
             }
             return new java.awt.geom.RoundRectangle2D.Double(
@@ -194,6 +382,17 @@ final class PlanTreePanel extends JPanel {
                     }
                     g.drawString(text, box.x + (box.width - metrics.stringWidth(text)) / 2,
                             box.y + (box.height + metrics.getAscent() - metrics.getDescent()) / 2);
+                }
+                if (dragged != null && dragPoint != null) {
+                    if (dropTarget != null && dropTarget != dragged) {
+                        g.setColor(dropPreview.available() ? new Color(35, 145, 75) : new Color(200, 55, 55));
+                        g.setStroke(new BasicStroke(3));
+                        g.draw(dropTarget.shape());
+                    }
+                    g.setColor(new Color(180, 215, 255, 210));
+                    g.fillRoundRect(dragPoint.x + 12, dragPoint.y + 12, NODE_WIDTH, NODE_HEIGHT, 12, 12);
+                    g.setColor(Color.DARK_GRAY);
+                    g.drawString(label(dragged.plan), dragPoint.x + 20, dragPoint.y + 38);
                 }
             } finally {
                 g.dispose();

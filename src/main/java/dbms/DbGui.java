@@ -15,6 +15,8 @@ import dbms.planner.plan.Plan;
 
 import javax.swing.*;
 import java.awt.*;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,15 +36,32 @@ public final class DbGui extends JFrame {
     private final HistoryView history = new HistoryView();
     private final PlanTreePanel planTree = new PlanTreePanel();
 
-    public DbGui(Path csvPath) throws IOException {
+    public DbGui(Path csvPath, int bufferPages) throws IOException {
         super("Mini DB Demo");
-        database = new Database();
-        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        database = Database.temporary(bufferPages);
+        setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
+        addWindowListener(new WindowAdapter() {
+            @Override public void windowClosing(WindowEvent event) {
+                try {
+                    database.close();
+                    dispose();
+                } catch (IOException e) {
+                    JOptionPane.showMessageDialog(DbGui.this, e.getMessage(), "Unable to close storage",
+                            JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        });
         setSize(1000, 700);
         setLocationRelativeTo(null);
 
         launchedCsv = csvPath;
-        if (csvPath != null) loadCsv(csvPath);
+        try {
+            if (csvPath != null) loadCsv(csvPath);
+        } catch (IOException | RuntimeException e) {
+            try { database.close(); } catch (IOException cleanup) { e.addSuppressed(cleanup); }
+            dispose();
+            throw e;
+        }
         launched = database.capture();
         buildUi();
         showStartup();
@@ -88,6 +107,12 @@ public final class DbGui extends JFrame {
         Container content = getContentPane();
         content.setLayout(new BorderLayout(10, 10));
         history.onSelect(planTree::setPlan);
+        planTree.configure(database, plan -> {
+            Table result = evaluator.evaluate(plan, database);
+            int block = history.beginBlock();
+            history.addQuery("Run edited plan", formatGrid(result), plan);
+            history.reveal(block);
+        });
         historyScroll.setMinimumSize(new Dimension(0, 0));
         planTree.setMinimumSize(new Dimension(0, 0));
         JSplitPane results = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, historyScroll, planTree);
@@ -160,7 +185,11 @@ public final class DbGui extends JFrame {
     }
 
     private void clearSession() {
-        database.restore(launched);
+        try { database.restore(launched); }
+        catch (RuntimeException e) {
+            history.addFailure("Unable to restore session: " + e.getMessage());
+            return;
+        }
         history.clear();
         planTree.setPlan(null);
         showStartup();

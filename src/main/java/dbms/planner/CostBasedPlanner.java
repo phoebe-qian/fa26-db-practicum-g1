@@ -95,13 +95,17 @@ public final class CostBasedPlanner implements Planner {
 
     /** Every legal way to read the rows the query needs; all of them return the same rows. */
     private List<Plan> accessPaths(SelectAst select, Database database) {
-        Plan scan = new ScanPlan(select.tableName());
-        if (select.where().isEmpty()) return List.of(scan);
+        if (select.where().isEmpty()) return List.of(new ScanPlan(select.tableName()));
+        return accessPaths(select.tableName(), select.where().get(), database);
+    }
+
+    List<Plan> accessPaths(String tableName, ExpressionAst predicate, Database database) {
+        Plan scan = new ScanPlan(tableName);
         List<Plan> paths = new ArrayList<>();
-        paths.add(new FilterPlan(scan, select.where().get()));
-        List<ExpressionAst> clauses = clauses(select.where().get());
+        paths.add(new FilterPlan(scan, predicate));
+        List<ExpressionAst> clauses = clauses(predicate);
         for (int i = 0; i < clauses.size(); i++) {
-            Optional<IndexScanPlan> index = indexScan(select.tableName(), clauses.get(i), database);
+            Optional<IndexScanPlan> index = indexScan(tableName, clauses.get(i), database);
             if (index.isEmpty()) continue;
             List<ExpressionAst> rest = new ArrayList<>(clauses);
             rest.remove(i);
@@ -210,6 +214,40 @@ public final class CostBasedPlanner implements Planner {
         Plan left = sidePlan(leftName, leftClauses);
         Plan right = sidePlan(rightName, rightClauses);
         ExpressionAst condition = select.join().orElseThrow().condition();
+        List<Priced> priced = pricedJoins(left, right, condition, type, database);
+        Priced winner = cheapestJoin(priced);
+        List<JoinCandidate> candidates = listed(priced).stream()
+                .map(candidate -> new JoinCandidate(candidate.label(), candidate.cost(), candidate == winner))
+                .toList();
+        Plan join = new JoinPlan(left, right, condition, winner.method(), winner.readLeftFirst(), candidates);
+        return above.isEmpty() ? join : new FilterPlan(join, and(above));
+    }
+
+    /** All executable join implementations, including both read/build orders, for manual selection. */
+    public List<JoinPlan> joinAlternatives(JoinPlan join, Database database) {
+        List<Priced> priced = pricedJoins(join.left(), join.right(), join.condition(), joint.type(), database);
+        Priced hash = cheaper(priced, JoinMethod.HASH);
+        if (hash != null) {
+            String first = tableName(hash.readLeftFirst() ? join.right() : join.left());
+            String second = tableName(hash.readLeftFirst() ? join.left() : join.right());
+            priced.add(new Priced(JoinMethod.HASH, !hash.readLeftFirst(),
+                    "Hash join, build " + first + " then read " + second, hash.cost()));
+        }
+        return priced.stream().map(p -> new JoinPlan(join.left(), join.right(), join.condition(),
+                p.method(), p.readLeftFirst(), List.of(new JoinCandidate(p.label(), p.cost(), true)))).toList();
+    }
+
+    private String tableName(Plan side) {
+        if (side instanceof ScanPlan scan) return scan.tableName();
+        if (side instanceof FilterPlan filter && filter.input() instanceof ScanPlan scan) return scan.tableName();
+        throw new IllegalArgumentException("Join inputs must be table scans or filters over table scans");
+    }
+
+    private List<Priced> pricedJoins(Plan left, Plan right, ExpressionAst condition, JoinType type, Database database) {
+        String leftName = tableName(left);
+        String rightName = tableName(right);
+        Table leftTable = database.table(leftName);
+        Table rightTable = database.table(rightName);
         BinaryExpressionAst comparison = (BinaryExpressionAst) condition;
         ColumnAst leftKey = keyFor(leftName, leftTable, rightTable, comparison);
         ColumnAst rightKey = keyFor(rightName, rightTable, leftTable, comparison);
@@ -227,12 +265,7 @@ public final class CostBasedPlanner implements Planner {
             }
             priced.add(hashJoin(left, right, leftName, rightName, database));
         }
-        Priced winner = cheapestJoin(priced);
-        List<JoinCandidate> candidates = listed(priced).stream()
-                .map(candidate -> new JoinCandidate(candidate.label(), candidate.cost(), candidate == winner))
-                .toList();
-        Plan join = new JoinPlan(left, right, condition, type, winner.method(), winner.readLeftFirst(), candidates);
-        return above.isEmpty() ? join : new FilterPlan(join, and(above));
+        return priced;
     }
 
     private Plan sidePlan(String tableName, List<ExpressionAst> pushed) {

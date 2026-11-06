@@ -22,12 +22,13 @@ import java.util.Scanner;
 public final class Main {
     private Main() {}
 
+    /** Opens the window, or recovers any log, loads any CSV, and runs the terminal loop. */
     public static void main(String[] args) throws IOException {
         Launch launch = launch(args);
         if (launch.gui()) {
             SwingUtilities.invokeLater(() -> {
                 try {
-                    new DbGui(launch.csv()).setVisible(true);
+                    new DbGui(launch.csv(), launch.bufferPages()).setVisible(true);
                 } catch (IOException e) {
                     throw new RuntimeException("Unable to initialize database GUI", e);
                 }
@@ -35,15 +36,25 @@ public final class Main {
             return;
         }
 
-        Path csvPath = launch.csv();
-        Database database = new Database();
-        if (csvPath != null) new CsvTables().importTable(database, "data", csvPath, false);
+        try (Database database = Database.temporary(launch.bufferPages())) {
+            runTerminal(database, launch.csv(), launch.recoveryLog());
+        }
+    }
+
+    private static void runTerminal(Database database, Path csvPath, Path recoveryLog) throws IOException {
+        if (recoveryLog != null) {
+            database.recover(recoveryLog);
+            System.out.println("Recovered tables " + database.tableNames() + " from " + recoveryLog + ".");
+        }
+        // A recovered 'data' table is newer than the CSV it first came from.
+        boolean loadCsv = csvPath != null && !database.hasTable("data");
+        if (loadCsv) new CsvTables().importTable(database, "data", csvPath, false);
 
         SqlParser parser = new JSqlParserAdapter();
         Planner planner = new CostBasedPlanner();
         Evaluator evaluator = new SimpleEvaluator();
 
-        if (csvPath != null) {
+        if (loadCsv) {
             System.out.println("Loaded 'data' from " + csvPath + ". Enter SQL, or exit/quit.");
         } else {
             System.out.println("Enter SQL, or exit/quit.");
@@ -182,25 +193,40 @@ public final class Main {
         return String.valueOf(value);
     }
 
-    private record Launch(boolean gui, Path csv) {}
+    /** The parsed command line. A null path means that option was left off. */
+    private record Launch(boolean gui, Path csv, int bufferPages, Path recoveryLog) {}
 
-    /** {@code --csv} is optional. Without it, the database starts with no tables. */
+    /**
+     * {@code --csv} and {@code --recovery-log} are optional. Without them, the database starts with no tables and
+     * lives only in memory. The window's Clear button resets the database, so it does not take a recovery log.
+     */
     private static Launch launch(String[] args) {
         boolean gui = false;
         Path csv = null;
+        int bufferPages = 64;
+        Path recoveryLog = null;
         for (int i = 0; i < args.length; i++) {
             if ("--gui".equalsIgnoreCase(args[i])) {
                 gui = true;
             } else if ("--csv".equals(args[i]) && i + 1 < args.length) {
                 csv = Path.of(args[++i]);
+            } else if ("--buffer-pages".equals(args[i]) && i + 1 < args.length) {
+                try { bufferPages = Integer.parseInt(args[++i]); }
+                catch (NumberFormatException e) { throw usage(); }
+                if (bufferPages <= 0) throw usage();
+            } else if ("--recovery-log".equals(args[i]) && i + 1 < args.length) {
+                recoveryLog = Path.of(args[++i]);
             } else {
                 throw usage();
             }
         }
-        return new Launch(gui, csv);
+        if (gui && recoveryLog != null) throw new IllegalArgumentException("--recovery-log works only in the terminal");
+        return new Launch(gui, csv, bufferPages, recoveryLog);
     }
 
+    /** The error for a command line this program does not understand. */
     private static IllegalArgumentException usage() {
-        return new IllegalArgumentException("Usage: java ... Main [--gui] [--csv <path>]");
+        return new IllegalArgumentException(
+                "Usage: java ... Main [--gui] [--csv <path>] [--buffer-pages <positive count>] [--recovery-log <path>]");
     }
 }

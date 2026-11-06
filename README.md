@@ -13,6 +13,7 @@ Terminal:
 ```
 mvn -q exec:java
 mvn -q exec:java -Dexec.args="--csv data/sample-5-ppl.csv"
+mvn -q exec:java -Dexec.args="--recovery-log db.log"
 ```
 
 Window:
@@ -28,6 +29,15 @@ Leave off `--csv` and nothing is loaded: there is no `data` table. **Run next** 
 IMPORT "data/sample-5-ppl.csv" TO people
 EXPORT people TO "data/export.csv"
 ```
+
+The terminal and window use a temporary page file and a 64-page buffer pool (256 KB of cached page data).
+Use `--buffer-pages <positive count>` to change its capacity, for example:
+
+```
+mvn -q exec:java -Dexec.args="--buffer-pages 2 --csv data/sample-5-ppl.csv"
+```
+
+The page file is deleted on normal session close. Without `--recovery-log`, tables do not survive a restart; use EXPORT to save them.
 
 ## Issues, branches, and PRs
 
@@ -58,22 +68,52 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 **Tables**
 
-- Load a CSV as table `data` with `--csv`, or into a named table with `IMPORT <csv-path> TO <table>` in the terminal and **Upload CSV** in the window. The terminal leaves an existing table in place; the window asks before replacing it
+- Load a CSV as table `data` with `--csv`, or into a named table with `IMPORT <csv-path> TO <table>` in the terminal and **Upload CSV** in the window
+- The terminal leaves an existing table in place. The window asks before replacing it
 - Export a table to CSV from the window or with `EXPORT <table> TO <csv-path>`
-- `CREATE TABLE name (col type, ...)` registers a new empty table. Types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, and TEXT/VARCHAR. INSERT and UPDATE reject a value that does not match the column type
-- `CREATE INDEX name ON table (column)` stores the name and builds the ordered index immediately. `CREATE UNIQUE INDEX` is the same and rejects a second non-null value of that key. NULL does not match NULL, so several NULL keys are allowed. One column per index. A second index on the same column is an error, and an index name is unique in the database. `DROP INDEX name` removes it. Loading a CSV creates no indexes. A column with mixed types or a non-finite number such as NaN cannot be indexed
-- INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows. A write keeps the index definition and rebuilds the tree. A write that leaves an indexed column unordered fails and keeps the previous rows
-- Transactions: BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE/CREATE INDEX/DROP INDEX, then COMMIT appends a committed record to an in-memory log, or ROLLBACK undoes the changes and logs nothing. ROLLBACK restores index definitions as well as rows. Changes outside a transaction are not logged. A second BEGIN, savepoints, and other transaction forms error
+- `CREATE TABLE name (col type, ...)` registers a new empty table
+- Types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, and TEXT/VARCHAR
+- INSERT and UPDATE reject a value that does not match the column type
+- `CREATE INDEX name ON table (column)` stores the name and builds the ordered index immediately
+- `CREATE UNIQUE INDEX` is the same and rejects a second non-null value of that key
+- NULL does not match NULL, so several NULL keys are allowed
+- One column per index
+- A second index on the same column is an error
+- An index name is unique in the database
+- `DROP INDEX name` removes it
+- Loading a CSV creates no indexes
+- A column with mixed types or a non-finite number such as NaN cannot be indexed
+- INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
+- A write keeps the index definition and rebuilds the tree
+- A write that leaves an indexed column unordered fails and keeps the previous rows
+- A transaction is BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE/CREATE INDEX/DROP INDEX, then COMMIT or ROLLBACK
+- COMMIT appends a committed record to an in-memory log
+- ROLLBACK undoes the changes and logs nothing
+- ROLLBACK restores index definitions as well as rows
+- Changes outside a transaction add no committed record
+- A second BEGIN, savepoints, and other transaction forms error
+- `--recovery-log <path>` in the terminal forces each COMMIT, and each change outside a transaction, to that file before it takes effect
+- Starting again with the same path brings back those tables, rows, indexes, and committed records
+- A transaction not committed by the crash is gone
+- A torn last entry is ignored
+- Damage earlier in the file is an error
+- A recovered `data` table is kept over `--csv`
+- Each recovery entry stores whole copies of the tables it changed
+- The recovery file is never compacted
+- One process at a time can use a log
 
 **Queries**
 
 - SELECT columns or `*`, and SELECT DISTINCT
 - FROM one table, or a join of two named tables on one comparison: `SELECT ... FROM a JOIN b ON a.x = b.y`. The join can be `[INNER] JOIN`, `LEFT [OUTER] JOIN`, `RIGHT [OUTER] JOIN`, or `FULL [OUTER] JOIN`. The comparison can be `=`, `!=`, `<`, `<=`, `>`, or `>=`. Other joins (CROSS, NATURAL, comma, USING, more than one join) are rejected
-- An outer join keeps the unmatched rows of its preserved side: the left table for LEFT, the right table for RIGHT, both for FULL. Each unmatched row appears once, with NULL in every column of the other table. A row whose join key is NULL never matches, so it is kept as unmatched. Matched rows are returned as in an inner join, including duplicate matches.For example, `SELECT people.name, orders.item FROM people LEFT JOIN orders ON people.id = orders.person_id` lists a person with no orders once, with a NULL item
+- An outer join keeps the unmatched rows of its preserved side: the left table for LEFT, the right table for RIGHT, both for FULL. Each unmatched row appears once, with NULL in every column of the other table. A row whose join key is NULL never matches, so it is kept as unmatched. Matched rows are returned as in an inner join, including duplicate matches. For example, `SELECT people.name, orders.item FROM people LEFT JOIN orders ON people.id = orders.person_id` lists a person with no orders once, with a NULL item
 - WHERE with one comparison (`= != > >= < <=`) or a boolean expression (AND/OR/NOT, BETWEEN). NULL makes a comparison unknown and the row is dropped
 - Unknown table and column names error before the query runs
 - ORDER BY with multiple keys and ASC/DESC
-- GROUP BY with COUNT, SUM, AVG, MIN, and MAX, including DISTINCT arguments such as COUNT(DISTINCT city). NULL values are ignored. HAVING filters groups
+- GROUP BY with COUNT, SUM, AVG, MIN, and MAX
+- Aggregate DISTINCT arguments are allowed, such as COUNT(DISTINCT city)
+- NULL values are ignored by those aggregates
+- HAVING filters groups
 - LIMIT n (the first n rows)
 - A clause this list does not name is an error
 
@@ -89,10 +129,67 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - An equality outer join is priced and run like an equality inner join: nested loop, index nested loop in both read orders, and hash join. Every method pads unmatched preserved rows, so all of them return the same rows. An index nested loop that preserves its inner table also reads that table once at the end to emit the rows that never matched, and EXPLAIN shows and prices that step as `Emit unmatched <table> rows`
 - EXPLAIN shows the join type on the match, probe, and lookup steps of an outer join (for example `Match people.id = orders.person_id (LEFT join keeps unmatched rows)`)
 - Join result columns follow the written table order, including when the other table is read first
+- In the window, click a query in history and then a node in its plan to open its implementation popup and inspect its properties. Select a popup option to apply it: joins offer nested loop, hash, and index nested loop when legal, including read/build order; a single-table filter offers sequential or eligible index scans. The current implementation is marked; unavailable options are disabled, with reasons in their tooltips and the properties panel
+- Drag a node onto a neighboring operation to swap them, drag a filter onto a join input to push it down, or onto its parent join to lift it above the join. Drop targets turn green for valid moves and red for invalid ones. Valid swaps include a filter with another filter, sort, or DISTINCT, and a column projection with a filter or sort when column bindings stay the same. Invalid drops keep the plan and explain why. Other moves, including across grouping or LIMIT, are blocked. Implementation changes beneath LIMIT are also blocked because a different row order could change the selected rows
+- The plan tree, properties, and estimated work update after edits. **Run edited plan** executes the displayed plan and adds its results to history; **Reset plan** restores the original plan. Edits do not change the SQL or stored data
 
 **REPL**
 
 - Line-oriented REPL
+
+**Storage and buffer pool**
+
+- `FilePageStore` allocates zero-filled 4 KB pages and reads and writes them by page number in one file
+- Page files can be reopened. An incomplete page file is rejected
+- `BufferPool` caches a configurable number of pages from one `PageStore`, evicting the least recently used unpinned page
+- `fetchPage` returns an `AutoCloseable` handle. Close it to unpin the page
+- `read()` returns a read-only buffer. `write()` marks the page dirty and returns a writable buffer
+- A buffer view is valid only while its handle is open
+- A dirty page is written before it is evicted
+- `flushAll()` and closing the pool write dirty pages and force the store, and both require every handle to be closed
+- A full pool with every page pinned fails without eviction
+- The caller owns the store and closes it after the pool
+- Access is single-threaded. While the pool is active, page reads and writes go through it
+- The terminal and window store table rows through `TablePages`
+- A table may span pages, including a value larger than one page. NULLs, numbers, and UTF-8 text are stored
+- SQL reads those pages through the pool, then materializes a `Table` for the evaluator
+- Index trees, schemas, query results, and the window's startup snapshot stay in memory
+- Pool capacity limits cached page bytes, not total process memory
+- A write creates a new table version. BEGIN keeps the previous page references
+- ROLLBACK restores those pages and rebuilds indexes
+- Pages no longer needed by the catalog or the open transaction are recycled
+- COMMIT keeps the new version and the in-memory commit record
+- The page file is deleted when the session closes
+- `--recovery-log` stores copies of changed tables, not pages
+- `Database.temporary(capacity)` and `new Database(pageStore, capacity)` are page-backed. The database owns and closes that store
+- `new Database()` stays in memory
+- `bufferStatistics()` reports hits, misses, evictions, writes, and occupancy for a page-backed database
+
+For example, this writes a page that can be read after reopening the file:
+
+```java
+try (var store = new FilePageStore(Path.of("pages.db"));
+     var pool = new BufferPool(store, 16)) {
+    long id = store.allocatePage();
+    try (var page = pool.fetchPage(id)) {
+        page.write().putInt(0, 42);
+    }
+    pool.flushAll();
+}
+```
+
+SQL uses the same storage path in a session with `--buffer-pages 1`:
+
+```sql
+CREATE TABLE people (id INTEGER, name TEXT);
+INSERT INTO people VALUES (1, 'Ada'), (2, 'Lin');
+BEGIN;
+UPDATE people SET name = 'Bea' WHERE id = 2;
+ROLLBACK;
+SELECT name FROM people ORDER BY id;
+-- Ada
+-- Lin
+```
 
 ### To-be supported
 
@@ -104,7 +201,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - UNION, arithmetic, LIKE/IN
 - DDL other than CREATE TABLE, CREATE INDEX, and DROP INDEX
 - CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
-- Persistence
+- Persistence other than `--recovery-log`, and `--recovery-log` in the window
 
 ## Sample datasets
 
