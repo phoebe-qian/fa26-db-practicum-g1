@@ -70,7 +70,7 @@ class PlanEditorTest {
         JoinPlan original = join(plan(db, "SELECT * FROM a JOIN b ON a.id = b.id"));
         // An unqualified column is valid on a single input but ambiguous above the join.
         FilterPlan filter = new FilterPlan(original.left(), comparison(new ColumnAst("id"), BinaryOperator.GREATER_THAN, 1L));
-        JoinPlan filtered = new JoinPlan(filter, original.right(), original.condition());
+        JoinPlan filtered = new JoinPlan(filter, original.right(), original.condition(), original.type());
         PlanEditor.Choice lift = choice(editor.moves(filtered, filter, db), "Move filter above join");
         assertTrue(lift.available());
         FilterPlan above = (FilterPlan) editor.apply(filtered, filter, lift.label(), db);

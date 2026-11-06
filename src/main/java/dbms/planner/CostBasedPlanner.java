@@ -219,13 +219,13 @@ public final class CostBasedPlanner implements Planner {
         List<JoinCandidate> candidates = listed(priced).stream()
                 .map(candidate -> new JoinCandidate(candidate.label(), candidate.cost(), candidate == winner))
                 .toList();
-        Plan join = new JoinPlan(left, right, condition, winner.method(), winner.readLeftFirst(), candidates);
+        Plan join = new JoinPlan(left, right, condition, type, winner.method(), winner.readLeftFirst(), candidates);
         return above.isEmpty() ? join : new FilterPlan(join, and(above));
     }
 
     /** All executable join implementations, including both read/build orders, for manual selection. */
     public List<JoinPlan> joinAlternatives(JoinPlan join, Database database) {
-        List<Priced> priced = pricedJoins(join.left(), join.right(), join.condition(), joint.type(), database);
+        List<Priced> priced = pricedJoins(join.left(), join.right(), join.condition(), join.type(), database);
         Priced hash = cheaper(priced, JoinMethod.HASH);
         if (hash != null) {
             String first = tableName(hash.readLeftFirst() ? join.right() : join.left());
@@ -233,7 +233,7 @@ public final class CostBasedPlanner implements Planner {
             priced.add(new Priced(JoinMethod.HASH, !hash.readLeftFirst(),
                     "Hash join, build " + first + " then read " + second, hash.cost()));
         }
-        return priced.stream().map(p -> new JoinPlan(join.left(), join.right(), join.condition(),
+        return priced.stream().map(p -> new JoinPlan(join.left(), join.right(), join.condition(), join.type(), 
                 p.method(), p.readLeftFirst(), List.of(new JoinCandidate(p.label(), p.cost(), true)))).toList();
     }
 

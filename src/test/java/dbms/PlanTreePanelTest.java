@@ -213,7 +213,7 @@ class PlanTreePanelTest {
                     "SELECT * FROM a JOIN b ON a.id = b.id"), db)).input();
             FilterPlan filter = new FilterPlan(join.left(), new BinaryExpressionAst(new ColumnAst("id"),
                     BinaryOperator.GREATER_THAN, new LiteralAst(1L)));
-            JoinPlan original = new JoinPlan(filter, join.right(), join.condition());
+            JoinPlan original = new JoinPlan(filter, join.right(), join.condition(), join.type());
             AtomicReference<Plan> executed = new AtomicReference<>();
             PlanTreePanel panel = new PlanTreePanel();
             panel.configure(db, executed::set);

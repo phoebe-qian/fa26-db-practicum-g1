@@ -487,62 +487,166 @@ public final class SimpleEvaluator implements Evaluator {
     private Table mergeJoin(JoinPlan plan, Database database) {
         String leftName = scannedTable(plan.left());
         String rightName = scannedTable(plan.right());
+
         Table leftRaw = database.table(leftName);
         Table rightRaw = database.table(rightName);
+
         Table left = new Table(qualifiedNames(leftRaw, leftName),
                 mergeInput(plan.left(), leftName, leftRaw, rightRaw, plan.condition(), database));
         Table right = new Table(qualifiedNames(rightRaw, rightName),
                 mergeInput(plan.right(), rightName, rightRaw, leftRaw, plan.condition(), database));
+
         Table shape = joinedShape(left.schema(), right.schema());
         resolve(plan.condition(), shape);
+
         int leftKey = keyColumn(left, plan.condition());
         int rightKey = keyColumn(right, plan.condition());
+
+        boolean keepLeft = plan.type().preservesLeft();
+        boolean keepRight = plan.type().preservesRight();
+
         List<Row> rows = new ArrayList<>();
-        int i = 0;
-        int j = 0;
         List<Row> leftRows = left.rows();
         List<Row> rightRows = right.rows();
+
+        int i = 0;
+        int j = 0;
+
         while (i < leftRows.size() && j < rightRows.size()) {
             Object leftValue = leftRows.get(i).valueAt(leftKey);
             Object rightValue = rightRows.get(j).valueAt(rightKey);
-            if (NullValue.isNull(leftValue) || NullValue.isNull(rightValue)) break;
+
+            // NULL never matches. Since NULLs sort last, preserve these rows
+            // and all remaining rows on that side.
+            if (NullValue.isNull(leftValue)) {
+                if (keepLeft) {
+                    rows.add(written(true, leftRows.get(i), nulls(right)));
+                }
+                i++;
+                continue;
+            }
+
+            if (NullValue.isNull(rightValue)) {
+                if (keepRight) {
+                    rows.add(written(true, nulls(left), rightRows.get(j)));
+                }
+                j++;
+                continue;
+            }
+
             int compared = Values.compare(leftValue, rightValue);
+
             if (compared < 0) {
+                // This left key has no matching right key.
+                if (keepLeft) {
+                    rows.add(written(true, leftRows.get(i), nulls(right)));
+                }
                 i++;
             } else if (compared > 0) {
+                // This right key has no matching left key.
+                if (keepRight) {
+                    rows.add(written(true, nulls(left), rightRows.get(j)));
+                }
                 j++;
             } else {
+                // Equal keys: process the entire duplicate-key groups.
                 int leftEnd = runEnd(leftRows, leftKey, i);
                 int rightEnd = runEnd(rightRows, rightKey, j);
+
+                boolean[] leftMatched = new boolean[leftEnd - i];
+                boolean[] rightMatched = new boolean[rightEnd - j];
+
                 for (int leftAt = i; leftAt < leftEnd; leftAt++) {
                     for (int rightAt = j; rightAt < rightEnd; rightAt++) {
                         Row combined = written(true, leftRows.get(leftAt), rightRows.get(rightAt));
-                        if (matched(plan.condition(), combined, shape)) rows.add(combined);
+
+                        if (matched(plan.condition(), combined, shape)) {
+                            rows.add(combined);
+                            leftMatched[leftAt - i] = true;
+                            rightMatched[rightAt - j] = true;
+                        }
                     }
                 }
+
+                // Preserve any rows in the matching-key groups that did not
+                // actually satisfy the complete join condition.
+                if (keepLeft) {
+                    for (int leftAt = i; leftAt < leftEnd; leftAt++) {
+                        if (!leftMatched[leftAt - i]) {
+                            rows.add(written(true, leftRows.get(leftAt), nulls(right)));
+                        }
+                    }
+                }
+
+                if (keepRight) {
+                    for (int rightAt = j; rightAt < rightEnd; rightAt++) {
+                        if (!rightMatched[rightAt - j]) {
+                            rows.add(written(true, nulls(left), rightRows.get(rightAt)));
+                        }
+                    }
+                }
+
                 i = leftEnd;
                 j = rightEnd;
             }
         }
+
+        // Remaining left rows have no possible matches.
+        if (keepLeft) {
+            while (i < leftRows.size()) {
+                rows.add(written(true, leftRows.get(i), nulls(right)));
+                i++;
+            }
+        }
+
+        // Remaining right rows have no possible matches.
+        if (keepRight) {
+            while (j < rightRows.size()) {
+                rows.add(written(true, nulls(left), rightRows.get(j)));
+                j++;
+            }
+        }
+
         return new Table(shape.schema(), rows);
     }
 
     /** Rows of one side in join-key order. An index supplies that order. Null keys sort last. */
-    private List<Row> mergeInput(Plan side, String tableName, Table raw, Table other, ExpressionAst condition,
-                                 Database database) {
+    private List<Row> mergeInput(Plan side, String tableName, Table raw, Table other,
+                             ExpressionAst condition, Database database) {
         String column = columnFor(tableName, raw, other, condition).name();
         List<Row> rows = new ArrayList<>();
+
         if (database.index(tableName, column).isPresent()) {
+            boolean[] included = new boolean[raw.rows().size()];
+
             for (int position : database.index(tableName, column).orElseThrow().positionsInKeyOrder()) {
                 rows.add(raw.rows().get(position));
+                included[position] = true;
+            }
+
+            // Some indexes omit NULL keys. Add any rows not returned by the index.
+            for (int i = 0; i < included.length; i++) {
+                if (!included[i]) {
+                    rows.add(raw.rows().get(i));
+                }
+            }
+
+            // Restore complete key order, including any rows omitted by the index.
+            if (rows.size() != raw.rows().size()) {
+                int key = raw.columnIndex(column);
+                rows.sort((left, right) -> compareKeys(left.valueAt(key), right.valueAt(key)));
             }
         } else {
             rows.addAll(raw.rows());
             int key = raw.columnIndex(column);
             rows.sort((left, right) -> compareKeys(left.valueAt(key), right.valueAt(key)));
         }
+
         Table ordered = new Table(raw.schema(), rows);
-        if (side instanceof FilterPlan filter) ordered = new Table(ordered.schema(), keep(filter.predicate(), ordered));
+        if (side instanceof FilterPlan filter) {
+            ordered = new Table(ordered.schema(), keep(filter.predicate(), ordered));
+        }
+
         return ordered.qualifiedBy(tableName).rows();
     }
 
