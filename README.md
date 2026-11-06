@@ -149,6 +149,9 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - The window opens that plan and leaves the others closed
 - EXPLAIN does not run the candidates
 - Join result columns follow the written table order, including when the other table is read first
+- In the window, click a query in history and then a node in its plan to open its implementation popup and inspect its properties. Select a popup option to apply it: joins offer nested loop, hash, and index nested loop when legal, including read/build order; a single-table filter offers sequential or eligible index scans. The current implementation is marked; unavailable options are disabled, with reasons in their tooltips and the properties panel
+- Drag a node onto a neighboring operation to swap them, drag a filter onto a join input to push it down, or onto its parent join to lift it above the join. Drop targets turn green for valid moves and red for invalid ones. Valid swaps include a filter with another filter, sort, or DISTINCT, and a column projection with a filter or sort when column bindings stay the same. Invalid drops keep the plan and explain why. Other moves, including across grouping or LIMIT, are blocked. Implementation changes beneath LIMIT are also blocked because a different row order could change the selected rows
+- The plan tree, properties, and estimated work update after edits. **Run edited plan** executes the displayed plan and adds its results to history; **Reset plan** restores the original plan. Edits do not change the SQL or stored data
 
 **REPL**
 
