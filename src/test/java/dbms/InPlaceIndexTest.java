@@ -75,7 +75,64 @@ class InPlaceIndexTest {
         assertEquals(List.of(new Row(List.of("Adah"))), run(database, "SELECT name FROM people WHERE id = 1").rows());
         run(database, "UPDATE people SET id = 9 WHERE name = 'Bea'");
         assertTrue(run(database, "SELECT name FROM people WHERE id = 3").rows().isEmpty());
+        assertInstanceOf(IndexScanPlan.class, access(database, "SELECT name FROM people WHERE id = 9"));
         assertEquals(List.of(new Row(List.of("Bea"))), run(database, "SELECT name FROM people WHERE id = 9").rows());
+    }
+
+    @Test void uniqueSwapMovesEachKeyAndTheIndexFindsBoth() {
+        Database database = new Database();
+        run(database, "CREATE TABLE people (id INTEGER, tag INTEGER, name TEXT)");
+        run(database, "INSERT INTO people VALUES (1, 2, 'Ada'), (2, 1, 'Lin')");
+        run(database, "CREATE UNIQUE INDEX id_idx ON people (id)");
+        run(database, "UPDATE people SET id = tag");
+
+        assertInstanceOf(IndexScanPlan.class, access(database, "SELECT name FROM people WHERE id = 1"));
+        assertEquals(List.of(new Row(List.of("Lin"))), run(database, "SELECT name FROM people WHERE id = 1").rows());
+        assertInstanceOf(IndexScanPlan.class, access(database, "SELECT name FROM people WHERE id = 2"));
+        assertEquals(List.of(new Row(List.of("Ada"))), run(database, "SELECT name FROM people WHERE id = 2").rows());
+    }
+
+    @Test void uniqueCollisionWithAnUntouchedRowKeepsBothKeys() {
+        Database database = people();
+        run(database, "CREATE UNIQUE INDEX id_idx ON people (id)");
+        IllegalArgumentException duplicate = assertThrows(IllegalArgumentException.class,
+                () -> run(database, "UPDATE people SET id = 2 WHERE id = 1"));
+        assertTrue(duplicate.getMessage().contains("id"));
+        assertInstanceOf(IndexScanPlan.class, access(database, "SELECT name FROM people WHERE id = 1"));
+        assertEquals(List.of(new Row(List.of("Ada"))), run(database, "SELECT name FROM people WHERE id = 1").rows());
+        assertInstanceOf(IndexScanPlan.class, access(database, "SELECT name FROM people WHERE id = 2"));
+        assertEquals(List.of(new Row(List.of("Lin"))), run(database, "SELECT name FROM people WHERE id = 2").rows());
+    }
+
+    @Test void rollbackRestoresAChangedKey() {
+        Database database = people();
+        run(database, "CREATE INDEX id_idx ON people (id)");
+        run(database, "BEGIN");
+        run(database, "UPDATE people SET id = 9 WHERE name = 'Bea'");
+        run(database, "ROLLBACK");
+        assertTrue(database.log().isEmpty());
+        assertInstanceOf(IndexScanPlan.class, access(database, "SELECT name FROM people WHERE id = 3"));
+        assertEquals(List.of(new Row(List.of("Bea"))), run(database, "SELECT name FROM people WHERE id = 3").rows());
+        assertTrue(run(database, "SELECT name FROM people WHERE id = 9").rows().isEmpty());
+    }
+
+    @Test void deleteDropsTheRowFromAJoin() {
+        Database database = people();
+        run(database, "CREATE INDEX id_idx ON people (id)");
+        run(database, "CREATE TABLE orders (person_id INTEGER, item TEXT)");
+        run(database, "INSERT INTO orders VALUES (1, 'pen'), (2, 'cap'), (3, 'ink')");
+        run(database, "DELETE FROM people WHERE id = 2");
+
+        Table joined = run(database,
+                "SELECT people.name, orders.item FROM people JOIN orders ON people.id = orders.person_id");
+        assertEquals(List.of(new Row(List.of("Ada", "pen")), new Row(List.of("Bea", "ink"))), joined.rows());
+    }
+
+    @Test void movingAnEarlierRowOntoAKeyKeepsSlotOrder() {
+        Database database = people();
+        run(database, "CREATE INDEX id_idx ON people (id)");
+        run(database, "UPDATE people SET id = 3 WHERE id = 1");
+        assertEquals(List.of(1, 0, 2), database.index("people", "id").orElseThrow().positionsInKeyOrder());
     }
 
     @Test void rejectedKeyKeepsThePreviousRows() {

@@ -39,9 +39,10 @@ public final class ColumnIndex {
         kind = valueKind;
         List<Integer> rows = positions.computeIfAbsent(value, key -> new ArrayList<>());
         boolean created = rows.isEmpty();
-        rows.add(position);
+        int at = Collections.binarySearch(rows, position);
+        if (at < 0) rows.add(-at - 1, position);
         if (unique && rows.size() > 1) {
-            rows.remove(rows.size() - 1);
+            rows.remove(Integer.valueOf(position));
             if (created) positions.remove(value);
             kind = previousKind;
             throw new IllegalArgumentException("Column \"" + columnName + "\" contains duplicate values");
