@@ -37,7 +37,7 @@ Use `--buffer-pages <positive count>` to change its capacity, for example:
 mvn -q exec:java -Dexec.args="--buffer-pages 2 --csv data/sample-5-ppl.csv"
 ```
 
-The file is deleted on normal session close. Tables do not survive a restart; use EXPORT to save them.
+The page file is deleted on normal session close. Without `--recovery-log`, tables do not survive a restart; use EXPORT to save them.
 
 ## Issues, branches, and PRs
 
@@ -68,34 +68,86 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 **Tables**
 
-- Load a CSV as table `data` with `--csv`, or into a named table with `IMPORT <csv-path> TO <table>` in the terminal and **Upload CSV** in the window. The terminal leaves an existing table in place; the window asks before replacing it
+- Load a CSV as table `data` with `--csv`, or into a named table with `IMPORT <csv-path> TO <table>` in the terminal and **Upload CSV** in the window
+- The terminal leaves an existing table in place. The window asks before replacing it
 - Export a table to CSV from the window or with `EXPORT <table> TO <csv-path>`
-- `CREATE TABLE name (col type, ...)` registers a new empty table. Types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, and TEXT/VARCHAR. INSERT and UPDATE reject a value that does not match the column type
-- `CREATE INDEX name ON table (column)` stores the name and builds the ordered index immediately. `CREATE UNIQUE INDEX` is the same and rejects a second non-null value of that key. NULL does not match NULL, so several NULL keys are allowed. One column per index. A second index on the same column is an error, and an index name is unique in the database. `DROP INDEX name` removes it. Loading a CSV creates no indexes. A column with mixed types or a non-finite number such as NaN cannot be indexed
-- INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows. A write keeps the index definition and rebuilds the tree. A write that leaves an indexed column unordered fails and keeps the previous rows
-- Transactions: BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE/CREATE INDEX/DROP INDEX, then COMMIT appends a committed record to an in-memory log, or ROLLBACK undoes the changes and logs nothing. ROLLBACK restores index definitions as well as rows. Changes outside a transaction add no committed record. A second BEGIN, savepoints, and other transaction forms error
-- Crash recovery in the terminal with `--recovery-log <path>`: each COMMIT, and each change outside a transaction, is forced to that file before it takes effect. Starting again with the same path brings back those tables, rows, indexes, and committed records. A transaction not committed by the crash is gone, a torn last entry is ignored, and damage earlier in the file is an error. A recovered `data` table is kept over `--csv`. Each entry stores whole copies of the tables it changed, and the file is never compacted. One process at a time can use a log
+- `CREATE TABLE name (col type, ...)` registers a new empty table
+- Types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, and TEXT/VARCHAR
+- INSERT and UPDATE reject a value that does not match the column type
+- `CREATE INDEX name ON table (column)` stores the name and builds the ordered index immediately
+- `CREATE UNIQUE INDEX` is the same and rejects a second non-null value of that key
+- NULL does not match NULL, so several NULL keys are allowed
+- One column per index
+- A second index on the same column is an error
+- An index name is unique in the database
+- `DROP INDEX name` removes it
+- Loading a CSV creates no indexes
+- A column with mixed types or a non-finite number such as NaN cannot be indexed
+- INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows
+- A write keeps the index definition and rebuilds the tree
+- A write that leaves an indexed column unordered fails and keeps the previous rows
+- A transaction is BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE/CREATE INDEX/DROP INDEX, then COMMIT or ROLLBACK
+- COMMIT appends a committed record to an in-memory log
+- ROLLBACK undoes the changes and logs nothing
+- ROLLBACK restores index definitions as well as rows
+- Changes outside a transaction add no committed record
+- A second BEGIN, savepoints, and other transaction forms error
+- `--recovery-log <path>` in the terminal forces each COMMIT, and each change outside a transaction, to that file before it takes effect
+- Starting again with the same path brings back those tables, rows, indexes, and committed records
+- A transaction not committed by the crash is gone
+- A torn last entry is ignored
+- Damage earlier in the file is an error
+- A recovered `data` table is kept over `--csv`
+- Each recovery entry stores whole copies of the tables it changed
+- The recovery file is never compacted
+- One process at a time can use a log
 
 **Queries**
 
-- SELECT columns or `*`, and SELECT DISTINCT
-- FROM one table, or an inner join of two named tables on one comparison: `SELECT ... FROM a JOIN b ON a.x = b.y`. The comparison can be `=`, `!=`, `<`, `<=`, `>`, or `>=`. Other joins are rejected
-- WHERE with one comparison (`= != > >= < <=`) or a boolean expression (AND/OR/NOT, BETWEEN). NULL makes a comparison unknown and the row is dropped
+- SELECT columns or `*`
+- SELECT DISTINCT
+- FROM one table
+- An inner join of two named tables on one comparison: `SELECT ... FROM a JOIN b ON a.x = b.y`
+- The comparison can be `=`, `!=`, `<`, `<=`, `>`, or `>=`
+- Other joins are rejected
+- WHERE with one comparison (`= != > >= < <=`) or a boolean expression (AND/OR/NOT, BETWEEN)
+- NULL makes a comparison unknown and the row is dropped
 - Unknown table and column names error before the query runs
 - ORDER BY with multiple keys and ASC/DESC
-- GROUP BY with COUNT, SUM, AVG, MIN, and MAX, including DISTINCT arguments such as COUNT(DISTINCT city). NULL values are ignored. HAVING filters groups
+- GROUP BY with COUNT, SUM, AVG, MIN, and MAX
+- Aggregate DISTINCT arguments are allowed, such as COUNT(DISTINCT city)
+- NULL values are ignored by those aggregates
+- HAVING filters groups
 - LIMIT n (the first n rows)
 - A clause this list does not name is an error
 
 **Plans**
 
-- A single-table WHERE uses an index only when that column has one. It can serve `=`, a range, or BETWEEN. AND uses the cheapest such clause and filters the rest. OR, NOT, and `<>` scan
-- The planner prices a full scan against an index lookup and runs the cheaper plan. The weights are PostgreSQL's, rescaled so a row costs 1
-- EXPLAIN SELECT returns the plan without running the query. A single-table plan is one step per line, with that step's estimated cost
-- An equality join is priced as a nested loop and an index nested loop in both read orders, plus a hash join that builds on the smaller side. That side is the estimated rows after a single-table filter. The estimate shrinks only when the filtered column has an index (`table rows / distinct values`); otherwise it stays at the table size. The cheapest plan runs
-- Index nested loop is legal only when the inner join column has an index. `<`, `>`, `<=`, `>=`, and `!=` are nested loop only (for example, `SELECT a.x, b.y FROM a JOIN b ON a.x < b.y`). Nested loops return every matching pair, including duplicate values; unmatched rows and comparisons involving NULL produce no rows
-- A WHERE predicate that names one table runs on that table before the join. A predicate that names both tables, including an OR across both, stays on the joined rows
-- EXPLAIN lists the cheaper nested loop, the cheaper index nested loop, and each other legal join, cheapest first. A tie lists the order that runs. The steps under a join show the cost of one pass and, when a step runs more than once, how many times. The one that runs is marked. The window opens that plan and leaves the others closed. EXPLAIN does not run the candidates
+- A single-table WHERE uses an index only when that column has one
+- An index can serve `=`, a range, or BETWEEN
+- AND uses the cheapest such clause and filters the rest
+- OR, NOT, and `<>` scan
+- The planner prices a full scan against an index lookup and runs the cheaper plan
+- The weights are PostgreSQL's, rescaled so a row costs 1
+- EXPLAIN SELECT returns the plan without running the query
+- A single-table plan is one step per line, with that step's estimated cost
+- An equality join is priced as a nested loop and an index nested loop in both read orders, plus a hash join that builds on the smaller side
+- The smaller side is the estimated rows after a single-table filter
+- The estimate shrinks only when the filtered column has an index (`table rows / distinct values`)
+- Otherwise the estimate stays at the table size
+- The cheapest plan runs
+- Index nested loop is legal only when the inner join column has an index
+- `<`, `>`, `<=`, `>=`, and `!=` are nested loop only, for example `SELECT a.x, b.y FROM a JOIN b ON a.x < b.y`
+- Nested loops return every matching pair, including duplicate values
+- Unmatched rows and comparisons involving NULL produce no rows
+- A WHERE predicate that names one table runs on that table before the join
+- A predicate that names both tables, including an OR across both, stays on the joined rows
+- EXPLAIN lists the cheaper nested loop, the cheaper index nested loop, and each other legal join, cheapest first
+- A tie lists the order that runs
+- The steps under a join show the cost of one pass and, when a step runs more than once, how many times
+- The plan that runs is marked
+- The window opens that plan and leaves the others closed
+- EXPLAIN does not run the candidates
 - Join result columns follow the written table order, including when the other table is read first
 
 **REPL**
@@ -104,12 +156,31 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 **Storage and buffer pool**
 
-- `dbms.storage.FilePageStore` allocates zero-filled 4 KB pages and reads/writes them by page number in one file. Files can be reopened; incomplete page files are rejected
-- `BufferPool` caches a configurable number of pages from one `PageStore`, using LRU eviction among unpinned pages. `fetchPage` returns an `AutoCloseable` handle; close every handle to unpin its page. `read()` returns a read-only buffer, and `write()` marks the page dirty and returns a writable buffer. Buffer views are valid only while their handle is open
-- Dirty pages are written before eviction. `flushAll()` and pool close write dirty pages and force the store; both require all handles to be closed. A full pool with every page pinned fails without eviction. The caller owns the store and closes it after the pool. Access is single-threaded; all existing-page reads/writes must go through the pool while it is active
-- The terminal and window store table rows through `TablePages`, which encodes NULLs, numbers, and UTF-8 text across pages, including values larger than one page. SQL reads fetch those pages through the pool, then materialize a `Table` for the existing evaluator. Index trees, schemas, query results, and the GUI's startup snapshot remain in memory; pool capacity limits cached page bytes, not total process memory
-- Writes create new table versions. BEGIN retains the previous page references; ROLLBACK restores them and rebuilds indexes. Pages from versions no longer needed by the catalog or transaction are recycled. COMMIT keeps the new version and the existing in-memory commit record. The page file is deleted on close; crash recovery is `--recovery-log`, which stores table copies rather than pages
-- Java callers can use `Database.temporary(capacity)` or `new Database(pageStore, capacity)` for page-backed queries. The database owns and closes that store. The no-argument `Database()` retains the original in-memory mode. `bufferStatistics()` reports hits, misses, evictions, writes, and occupancy for buffered databases
+- `FilePageStore` allocates zero-filled 4 KB pages and reads and writes them by page number in one file
+- Page files can be reopened. An incomplete page file is rejected
+- `BufferPool` caches a configurable number of pages from one `PageStore`, evicting the least recently used unpinned page
+- `fetchPage` returns an `AutoCloseable` handle. Close it to unpin the page
+- `read()` returns a read-only buffer. `write()` marks the page dirty and returns a writable buffer
+- A buffer view is valid only while its handle is open
+- A dirty page is written before it is evicted
+- `flushAll()` and closing the pool write dirty pages and force the store, and both require every handle to be closed
+- A full pool with every page pinned fails without eviction
+- The caller owns the store and closes it after the pool
+- Access is single-threaded. While the pool is active, page reads and writes go through it
+- The terminal and window store table rows through `TablePages`
+- A table may span pages, including a value larger than one page. NULLs, numbers, and UTF-8 text are stored
+- SQL reads those pages through the pool, then materializes a `Table` for the evaluator
+- Index trees, schemas, query results, and the window's startup snapshot stay in memory
+- Pool capacity limits cached page bytes, not total process memory
+- A write creates a new table version. BEGIN keeps the previous page references
+- ROLLBACK restores those pages and rebuilds indexes
+- Pages no longer needed by the catalog or the open transaction are recycled
+- COMMIT keeps the new version and the in-memory commit record
+- The page file is deleted when the session closes
+- `--recovery-log` stores copies of changed tables, not pages
+- `Database.temporary(capacity)` and `new Database(pageStore, capacity)` are page-backed. The database owns and closes that store
+- `new Database()` stays in memory
+- `bufferStatistics()` reports hits, misses, evictions, writes, and occupancy for a page-backed database
 
 For example, this writes a page that can be read after reopening the file:
 
