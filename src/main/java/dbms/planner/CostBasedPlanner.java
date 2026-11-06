@@ -14,6 +14,7 @@ import dbms.parser.ast.ColumnAst;
 import dbms.parser.ast.ExplainAst;
 import dbms.parser.ast.ExpressionAst;
 import dbms.parser.ast.IsNullAst;
+import dbms.parser.ast.JoinType;
 import dbms.parser.ast.LiteralAst;
 import dbms.parser.ast.NotExpressionAst;
 import dbms.parser.ast.SelectAst;
@@ -193,11 +194,16 @@ public final class CostBasedPlanner implements Planner {
         List<ExpressionAst> leftClauses = new ArrayList<>();
         List<ExpressionAst> rightClauses = new ArrayList<>();
         List<ExpressionAst> above = new ArrayList<>();
+
+        JoinType type = select.join().orElseThrow().joinType();
+        boolean pushLeft = type == JoinType.INNER || type == JoinType.LEFT;
+        boolean pushRight = type == JoinType.INNER || type == JoinType.RIGHT;
+
         if (select.where().isPresent()) {
             for (ExpressionAst clause : clauses(select.where().get())) {
                 String side = clauseSide(clause, leftName, leftTable, rightName, rightTable);
-                if (leftName.equals(side)) leftClauses.add(clause);
-                else if (rightName.equals(side)) rightClauses.add(clause);
+                if (leftName.equals(side) && pushLeft) leftClauses.add(clause);
+                else if (rightName.equals(side) && pushRight) rightClauses.add(clause);
                 else above.add(clause);
             }
         }
@@ -212,7 +218,7 @@ public final class CostBasedPlanner implements Planner {
         List<Priced> priced = new ArrayList<>();
         priced.add(nestedLoop(left, right, true, leftName, rightName, database));
         priced.add(nestedLoop(left, right, false, leftName, rightName, database));
-        if (equality) {
+        if (equality && type == JoinType.INNER) {
             if (database.index(rightName, rightKey.name()).isPresent()) {
                 priced.add(indexLoop(left, right, true, leftName, rightName, rightKey.name(), database));
             }
@@ -225,7 +231,7 @@ public final class CostBasedPlanner implements Planner {
         List<JoinCandidate> candidates = listed(priced).stream()
                 .map(candidate -> new JoinCandidate(candidate.label(), candidate.cost(), candidate == winner))
                 .toList();
-        Plan join = new JoinPlan(left, right, condition, winner.method(), winner.readLeftFirst(), candidates);
+        Plan join = new JoinPlan(left, right, condition, type, winner.method(), winner.readLeftFirst(), candidates);
         return above.isEmpty() ? join : new FilterPlan(join, and(above));
     }
 

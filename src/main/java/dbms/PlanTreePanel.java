@@ -1,6 +1,7 @@
 package dbms;
 
 import dbms.planner.plan.*;
+import dbms.parser.ast.JoinType;
 
 import javax.swing.*;
 import java.awt.*;
@@ -110,13 +111,14 @@ final class PlanTreePanel extends JPanel {
 
     static String label(Plan plan) {
         if (plan instanceof ScanPlan scan) return scan.tableName();
+        if (plan instanceof JoinPlan join && join.type() != JoinType.INNER) return "Join (" + join.type() + ")";
         return plan.getClass().getSimpleName().replaceFirst("Plan$", "");
     }
 
     private static String describe(Plan plan) {
         String detail;
         if (plan instanceof ScanPlan p) detail = "Table: " + p.tableName();
-        else if (plan instanceof JoinPlan p) detail = "Condition: " + p.condition();
+           else if (plan instanceof JoinPlan p) detail = "Type: " + p.type() + "\nCondition: " + p.condition();
         else if (plan instanceof FilterPlan p) detail = "Predicate: " + p.predicate();
         else if (plan instanceof ProjectPlan p) detail = "Expressions: " + p.expressions();
         else if (plan instanceof SortPlan p) detail = "Order by: " + p.orderBy();

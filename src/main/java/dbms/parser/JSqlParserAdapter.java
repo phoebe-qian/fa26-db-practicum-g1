@@ -297,15 +297,21 @@ public final class JSqlParserAdapter implements SqlParser {
         }
     }
 
-    /** Accepts exactly one [INNER] JOIN b ON <column> <comparison> <column>; everything else is rejected. */
     private JoinAst joinOf(Table left, List<Join> joins) {
         if (joins.size() != 1) throw unsupported("Only a single join is supported");
         Join join = joins.get(0);
         if (join.isSimple()) throw unsupported("Comma joins are not supported; use JOIN ... ON");
-        boolean plainInner = join.isInnerJoin()
-                && !join.isSemi() && !join.isStraight() && !join.isApply() && !join.isGlobal()
-                && !join.isWindowJoin() && join.getJoinHint() == null;
-        if (!plainInner) throw unsupported("Only [INNER] JOIN ... ON is supported, got: " + join);
+        JoinType type = join.isLeft() ? JoinType.LEFT
+                : join.isRight() ? JoinType.RIGHT
+                : join.isFull() ? JoinType.FULL
+                : JoinType.INNER;
+        boolean plain = !join.isSemi() && !join.isStraight() && !join.isApply() && !join.isGlobal()
+            && !join.isWindowJoin() && join.getJoinHint() == null
+            && !join.isNatural() && !join.isCross();
+        if (type == JoinType.INNER) plain = plain && join.isInnerJoin();
+        if (!plain) {
+            throw unsupported("Only [INNER], LEFT [OUTER], RIGHT [OUTER], FULL [OUTER] JOIN ... ON is supported, got: " + join);
+        }
         reject(present(join.getUsingColumns()), "JOIN ... USING");
         if (!(join.getRightItem() instanceof Table right)) {
             throw unsupported("JOIN must read from a named table");
@@ -321,7 +327,7 @@ public final class JSqlParserAdapter implements SqlParser {
                 || !(comparison.right() instanceof ColumnAst)) {
             throw unsupported("JOIN ON must be one comparison between two columns");
         }
-        return new JoinAst(right.getName(), condition);
+        return new JoinAst(right.getName(), condition, type);
     }
 
     private ExpressionAst aggregate(Function function) {

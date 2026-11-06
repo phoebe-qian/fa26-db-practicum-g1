@@ -5,6 +5,7 @@ import dbms.parser.ast.AssignmentAst;
 import dbms.parser.ast.BinaryExpressionAst;
 import dbms.parser.ast.ColumnAst;
 import dbms.parser.ast.ExpressionAst;
+import dbms.parser.ast.JoinType;
 import dbms.planner.PlanPrinter;
 import dbms.planner.plan.*;
 import dbms.parser.ast.OrderByAst;
@@ -389,6 +390,9 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table join(JoinPlan plan, Database database) {
+        if (plan.type() != JoinType.INNER && plan.method() != JoinMethod.NESTED_LOOP) {
+            throw new UnsupportedOperationException(plan.type() + " join supports nested loop only");
+        }
         return switch (plan.method()) {
             case HASH -> hashJoin(plan, database);
             case INDEX_NESTED_LOOP -> indexNestedLoop(plan, database);
@@ -403,14 +407,37 @@ public final class SimpleEvaluator implements Evaluator {
         resolve(plan.condition(), shape);
         Table outer = plan.readLeftFirst() ? left : right;
         Table inner = plan.readLeftFirst() ? right : left;
+        boolean keepOuter = preserves(plan.type(), plan.readLeftFirst());
+        boolean keepInner = preserves(plan.type(), !plan.readLeftFirst());
+        boolean[] innerMatched = new boolean[inner.rows().size()];
         List<Row> rows = new ArrayList<>();
         for (Row outerRow : outer.rows()) {
-            for (Row innerRow : inner.rows()) {
-                Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
-                if (matched(plan.condition(), combined, shape)) rows.add(combined);
+            boolean outerMatched = false;
+            for (int i = 0; i < inner.rows().size(); i++) {
+                Row combined = written(plan.readLeftFirst(), outerRow, inner.rows().get(i));
+                if (matched(plan.condition(), combined, shape)) {
+                    rows.add(combined);
+                    outerMatched = true;
+                    innerMatched[i] = true;
+                }
+            }
+            if (keepOuter && !outerMatched) rows.add(written(plan.readLeftFirst(), outerRow, nulls(inner)));
+        }
+        if (keepInner) {
+            for (int i = 0; i < innerMatched.length; i++) {
+                if (!innerMatched[i]) rows.add(written(plan.readLeftFirst(), nulls(outer), inner.rows().get(i)));
             }
         }
         return new Table(shape.schema(), rows);
+    }
+
+    /** True when the written left (or right) input keeps its unmatched rows. */
+    private static boolean preserves(JoinType type, boolean leftSide) {
+        return type == JoinType.FULL || type == (leftSide ? JoinType.LEFT : JoinType.RIGHT);
+    }
+
+    private static Row nulls(Table table) {
+        return new Row(Collections.nCopies(table.schema().size(), NullValue.INSTANCE));
     }
 
     private Table hashJoin(JoinPlan plan, Database database) {

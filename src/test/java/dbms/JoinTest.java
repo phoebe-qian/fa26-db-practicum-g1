@@ -209,9 +209,6 @@ class JoinTest {
                     "JOIN people p ON orders.person_id = p.id",
 
             // Unsupported join types
-            "SELECT * FROM people LEFT JOIN orders ON people.id = orders.person_id",
-            "SELECT * FROM people RIGHT JOIN orders ON people.id = orders.person_id",
-            "SELECT * FROM people FULL JOIN orders ON people.id = orders.person_id",
             "SELECT * FROM people CROSS JOIN orders",
             "SELECT * FROM people NATURAL JOIN orders",
             "SELECT * FROM people, orders",
@@ -237,7 +234,14 @@ class JoinTest {
             "SELECT * FROM people JOIN orders ON people.id = orders.person_id AND people.name = orders.item",
 
             // Qualified wildcard projection is unsupported
-            "SELECT people.* FROM people JOIN orders ON people.id = orders.person_id"
+            "SELECT people.* FROM people JOIN orders ON people.id = orders.person_id",
+
+            // still unsupported:
+            "SELECT * FROM people LEFT JOIN orders USING (id)",
+            "SELECT * FROM people NATURAL LEFT JOIN orders",
+            "SELECT * FROM people LEFT SEMI JOIN orders ON people.id = orders.person_id",
+            "SELECT * FROM people LEFT JOIN orders",
+            "SELECT * FROM people LEFT JOIN orders ON people.id = 1"
         );
 
         JSqlParserAdapter parser = new JSqlParserAdapter();
