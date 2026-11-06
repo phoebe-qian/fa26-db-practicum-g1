@@ -27,7 +27,7 @@ public final class Main {
         if (launch.gui()) {
             SwingUtilities.invokeLater(() -> {
                 try {
-                    new DbGui(launch.csv()).setVisible(true);
+                    new DbGui(launch.csv(), launch.bufferPages()).setVisible(true);
                 } catch (IOException e) {
                     throw new RuntimeException("Unable to initialize database GUI", e);
                 }
@@ -36,7 +36,12 @@ public final class Main {
         }
 
         Path csvPath = launch.csv();
-        Database database = new Database();
+        try (Database database = Database.temporary(launch.bufferPages())) {
+            runTerminal(database, csvPath);
+        }
+    }
+
+    private static void runTerminal(Database database, Path csvPath) throws IOException {
         if (csvPath != null) new CsvTables().importTable(database, "data", csvPath, false);
 
         SqlParser parser = new JSqlParserAdapter();
@@ -182,25 +187,30 @@ public final class Main {
         return String.valueOf(value);
     }
 
-    private record Launch(boolean gui, Path csv) {}
+    private record Launch(boolean gui, Path csv, int bufferPages) {}
 
     /** {@code --csv} is optional. Without it, the database starts with no tables. */
     private static Launch launch(String[] args) {
         boolean gui = false;
         Path csv = null;
+        int bufferPages = 64;
         for (int i = 0; i < args.length; i++) {
             if ("--gui".equalsIgnoreCase(args[i])) {
                 gui = true;
             } else if ("--csv".equals(args[i]) && i + 1 < args.length) {
                 csv = Path.of(args[++i]);
+            } else if ("--buffer-pages".equals(args[i]) && i + 1 < args.length) {
+                try { bufferPages = Integer.parseInt(args[++i]); }
+                catch (NumberFormatException e) { throw usage(); }
+                if (bufferPages <= 0) throw usage();
             } else {
                 throw usage();
             }
         }
-        return new Launch(gui, csv);
+        return new Launch(gui, csv, bufferPages);
     }
 
     private static IllegalArgumentException usage() {
-        return new IllegalArgumentException("Usage: java ... Main [--gui] [--csv <path>]");
+        return new IllegalArgumentException("Usage: java ... Main [--gui] [--csv <path>] [--buffer-pages <positive count>]");
     }
 }
