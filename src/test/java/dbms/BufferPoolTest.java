@@ -211,4 +211,31 @@ class BufferPoolTest {
             try (var page = pool.fetchPage(1)) { assertEquals(456, page.read().getInt(0)); }
         }
     }
+
+    @Test void failedFlushKeepsDirtyPageAvailableForRetry() throws IOException {
+        var store = new MemoryStore();
+        store.allocatePage();
+
+        try (var pool = new BufferPool(store, 1)) {
+            try (var page = pool.fetchPage(0)) {
+                page.write().putInt(0, 1234);
+            }
+
+            store.failWrite = true;
+            assertThrows(IOException.class, pool::flushAll);
+
+            try (var page = pool.fetchPage(0)) {
+                assertEquals(1234, page.read().getInt(0));
+            }
+
+            assertEquals(0, store.writes);
+
+            store.failWrite = false;
+            pool.flushAll();
+
+            assertEquals(1234,
+                    java.nio.ByteBuffer.wrap(store.pages.get(0)).getInt(0));
+            assertEquals(1, store.writes);
+        }
+    }
 }

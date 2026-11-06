@@ -54,4 +54,19 @@ class FilePageStoreTest {
         assertThrows(IOException.class, () -> new FilePageStore(path));
         assertArrayEquals(new byte[] {1, 2, 3}, Files.readAllBytes(path));
     }
+
+    @Test void doesNotReturnAPageAfterTheBackingFileIsTruncated() throws IOException {
+        Path path = directory.resolve("pages.db");
+
+        try (var store = new FilePageStore(path)) {
+            store.allocatePage();
+
+            try (var channel = java.nio.channels.FileChannel.open(
+                    path, java.nio.file.StandardOpenOption.WRITE)) {
+                channel.truncate(PageStore.PAGE_SIZE - 1);
+            }
+
+            assertThrows(IllegalArgumentException.class, () -> store.readPage(0));
+        }
+    }
 }

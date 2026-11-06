@@ -64,20 +64,35 @@ final class RecoveryManager {
                 throw new IOException(path + " is not a recovery log");
             }
             length = MAGIC.length;
+            long fileSize = Files.size(path);
+
             while (true) {
                 byte[] frame = in.readNBytes(FRAME_BYTES);
                 if (frame.length < FRAME_BYTES) return;
+
                 ByteBuffer fields = ByteBuffer.wrap(frame);
                 int size = fields.getInt();
                 long checksum = fields.getLong();
+
                 if (size < 0) throw new IOException(path + " is damaged at byte " + length);
+                if (size > fileSize - length - FRAME_BYTES) return;
+
                 byte[] payload = in.readNBytes(size);
                 if (payload.length < size) return;
+
                 if (crc(payload) != checksum) {
                     if (in.read() == -1) return;
                     throw new IOException(path + " is damaged at byte " + length);
                 }
-                apply.accept(decode(payload));
+
+                Entry entry;
+                try {
+                    entry = decode(payload);
+                } catch (IllegalArgumentException failure) {
+                    throw new IOException(path + " is damaged at byte " + length, failure);
+                }
+
+                apply.accept(entry);
                 length += FRAME_BYTES + size;
             }
         }
@@ -96,7 +111,11 @@ final class RecoveryManager {
         try (FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
             channel.truncate(length);
             channel.position(length);
-            while (bytes.hasRemaining()) channel.write(bytes);
+            while (bytes.hasRemaining()) {
+                if (channel.write(bytes) == 0) {
+                    throw new IOException("Recovery log write made no progress");
+                }
+            }
             channel.force(true);
         }
         length += size;
@@ -217,6 +236,11 @@ final class RecoveryManager {
 
     /** Reads back what {@link #writeText} wrote. */
     private static String readText(DataInputStream in) throws IOException {
-        return new String(in.readNBytes(in.readInt()), StandardCharsets.UTF_8);
+        int size = in.readInt();
+        if (size < 0) throw new IOException("Negative text length in recovery log");
+
+        byte[] bytes = new byte[size];
+        in.readFully(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 }

@@ -448,6 +448,32 @@ class RecoveryTest {
         assertFalse(Files.exists(log));
     }
 
+    /** A partial final frame header is ignored, and the next durable change replaces that tail. */
+    @Test void partialFrameHeaderIsIgnoredAndOverwritten(@TempDir Path dir) throws IOException {
+        Path log = dir.resolve("db.log");
+        Database database = people(log);
+
+        int goodLength = (int) Files.size(log);
+
+        run(database, "INSERT INTO people VALUES ('Lin', 20)");
+
+        byte[] bytes = Files.readAllBytes(log);
+        Files.write(log, Arrays.copyOf(bytes, goodLength + 5));
+
+        Database after = recovered(log);
+        assertEquals(List.of(row("Ada", 30L)), rows(after));
+
+        after.addTable("pets", new Table(
+                List.of(new Column("name", ColumnType.TEXT)),
+                List.of(row("Rex"))
+        ));
+
+        Database reopened = recovered(log);
+
+        assertEquals(List.of(row("Ada", 30L)), rows(reopened));
+        assertEquals(List.of(row("Rex")), reopened.table("pets").rows());
+    }
+
     /** Runs the terminal program in this JVM with this typed input, discarding what it prints. */
     private static void runTerminal(String input, String... args) throws IOException {
         InputStream realIn = System.in;
