@@ -474,6 +474,13 @@ public final class CostBasedPlanner implements Planner {
         return rows * selectivity(scan.tableName(), filter.predicate(), database);
     }
 
+    /** Estimated rows a join input produces. The plan editor uses this. */
+    double cardinality(Plan side, Database database) { return card(side, database); }
+
+    static double perRowCost() { return CPU_OPERATOR_COST; }
+
+    static double descentCost(double tableRows) { return indexProbe(tableRows); }
+
     private double selectivity(String tableName, ExpressionAst predicate, Database database) {
         double selectivity = 1;
         for (ExpressionAst clause : clauses(predicate)) {
