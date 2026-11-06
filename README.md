@@ -13,6 +13,7 @@ Terminal:
 ```
 mvn -q exec:java
 mvn -q exec:java -Dexec.args="--csv data/sample-5-ppl.csv"
+mvn -q exec:java -Dexec.args="--recovery-log db.log"
 ```
 
 Window:
@@ -72,7 +73,8 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - `CREATE TABLE name (col type, ...)` registers a new empty table. Types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, and TEXT/VARCHAR. INSERT and UPDATE reject a value that does not match the column type
 - `CREATE INDEX name ON table (column)` stores the name and builds the ordered index immediately. `CREATE UNIQUE INDEX` is the same and rejects a second non-null value of that key. NULL does not match NULL, so several NULL keys are allowed. One column per index. A second index on the same column is an error, and an index name is unique in the database. `DROP INDEX name` removes it. Loading a CSV creates no indexes. A column with mixed types or a non-finite number such as NaN cannot be indexed
 - INSERT one or more rows with VALUES, UPDATE matching rows, and DELETE matching rows. A write keeps the index definition and rebuilds the tree. A write that leaves an indexed column unordered fails and keeps the previous rows
-- Transactions: BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE/CREATE INDEX/DROP INDEX, then COMMIT appends a committed record to an in-memory log, or ROLLBACK undoes the changes and logs nothing. ROLLBACK restores index definitions as well as rows. Changes outside a transaction are not logged. A second BEGIN, savepoints, and other transaction forms error
+- Transactions: BEGIN, then INSERT/UPDATE/DELETE/CREATE TABLE/CREATE INDEX/DROP INDEX, then COMMIT appends a committed record to an in-memory log, or ROLLBACK undoes the changes and logs nothing. ROLLBACK restores index definitions as well as rows. Changes outside a transaction add no committed record. A second BEGIN, savepoints, and other transaction forms error
+- Crash recovery in the terminal with `--recovery-log <path>`: each COMMIT, and each change outside a transaction, is forced to that file before it takes effect. Starting again with the same path brings back those tables, rows, indexes, and committed records. A transaction not committed by the crash is gone, a torn last entry is ignored, and damage earlier in the file is an error. A recovered `data` table is kept over `--csv`. Each entry stores whole copies of the tables it changed, and the file is never compacted. One process at a time can use a log
 
 **Queries**
 
@@ -106,7 +108,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - `BufferPool` caches a configurable number of pages from one `PageStore`, using LRU eviction among unpinned pages. `fetchPage` returns an `AutoCloseable` handle; close every handle to unpin its page. `read()` returns a read-only buffer, and `write()` marks the page dirty and returns a writable buffer. Buffer views are valid only while their handle is open
 - Dirty pages are written before eviction. `flushAll()` and pool close write dirty pages and force the store; both require all handles to be closed. A full pool with every page pinned fails without eviction. The caller owns the store and closes it after the pool. Access is single-threaded; all existing-page reads/writes must go through the pool while it is active
 - The terminal and window store table rows through `TablePages`, which encodes NULLs, numbers, and UTF-8 text across pages, including values larger than one page. SQL reads fetch those pages through the pool, then materialize a `Table` for the existing evaluator. Index trees, schemas, query results, and the GUI's startup snapshot remain in memory; pool capacity limits cached page bytes, not total process memory
-- Writes create new table versions. BEGIN retains the previous page references; ROLLBACK restores them and rebuilds indexes. Pages from versions no longer needed by the catalog or transaction are recycled. COMMIT keeps the new version and the existing in-memory commit record; it does not provide crash recovery
+- Writes create new table versions. BEGIN retains the previous page references; ROLLBACK restores them and rebuilds indexes. Pages from versions no longer needed by the catalog or transaction are recycled. COMMIT keeps the new version and the existing in-memory commit record. The page file is deleted on close; crash recovery is `--recovery-log`, which stores table copies rather than pages
 - Java callers can use `Database.temporary(capacity)` or `new Database(pageStore, capacity)` for page-backed queries. The database owns and closes that store. The no-argument `Database()` retains the original in-memory mode. `bufferStatistics()` reports hits, misses, evictions, writes, and occupancy for buffered databases
 
 For example, this writes a page that can be read after reopening the file:
@@ -145,7 +147,7 @@ SELECT name FROM people ORDER BY id;
 - UNION, arithmetic, LIKE/IN
 - DDL other than CREATE TABLE, CREATE INDEX, and DROP INDEX
 - CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
-- Persistence
+- Persistence other than `--recovery-log`, and `--recovery-log` in the window
 
 ## Sample datasets
 
