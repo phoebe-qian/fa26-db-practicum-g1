@@ -23,7 +23,8 @@ class PlanEditorTest {
         Database db = seeded();
         JoinPlan original = join(plan(db, "SELECT * FROM a JOIN b ON a.id = b.id"));
         List<PlanEditor.Choice> choices = editor.implementations(original, original, db);
-        assertEquals(6, choices.size());
+        assertEquals(7, choices.size());
+        assertEquals(1, choices.stream().filter(c -> c.label().startsWith("Merge join")).count());
         assertTrue(choices.stream().allMatch(PlanEditor.Choice::available));
         Table expected = evaluate(original, db);
         assertEquals(4, expected.rows().size());
