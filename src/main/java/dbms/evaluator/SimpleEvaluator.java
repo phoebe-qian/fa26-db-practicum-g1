@@ -396,6 +396,7 @@ public final class SimpleEvaluator implements Evaluator {
     private Table join(JoinPlan plan, Database database) {
         return switch (plan.method()) {
             case HASH -> hashJoin(plan, database);
+            case MERGE -> mergeJoin(plan, database);
             case INDEX_NESTED_LOOP -> indexNestedLoop(plan, database);
             case NESTED_LOOP -> nestedLoop(plan, database);
         };
@@ -481,6 +482,86 @@ public final class SimpleEvaluator implements Evaluator {
             }
         }
         return new Table(shape.schema(), rows);
+    }
+
+    private Table mergeJoin(JoinPlan plan, Database database) {
+        String leftName = scannedTable(plan.left());
+        String rightName = scannedTable(plan.right());
+        Table leftRaw = database.table(leftName);
+        Table rightRaw = database.table(rightName);
+        Table left = new Table(qualifiedNames(leftRaw, leftName),
+                mergeInput(plan.left(), leftName, leftRaw, rightRaw, plan.condition(), database));
+        Table right = new Table(qualifiedNames(rightRaw, rightName),
+                mergeInput(plan.right(), rightName, rightRaw, leftRaw, plan.condition(), database));
+        Table shape = joinedShape(left.schema(), right.schema());
+        resolve(plan.condition(), shape);
+        int leftKey = keyColumn(left, plan.condition());
+        int rightKey = keyColumn(right, plan.condition());
+        List<Row> rows = new ArrayList<>();
+        int i = 0;
+        int j = 0;
+        List<Row> leftRows = left.rows();
+        List<Row> rightRows = right.rows();
+        while (i < leftRows.size() && j < rightRows.size()) {
+            Object leftValue = leftRows.get(i).valueAt(leftKey);
+            Object rightValue = rightRows.get(j).valueAt(rightKey);
+            if (NullValue.isNull(leftValue) || NullValue.isNull(rightValue)) break;
+            int compared = Values.compare(leftValue, rightValue);
+            if (compared < 0) {
+                i++;
+            } else if (compared > 0) {
+                j++;
+            } else {
+                int leftEnd = runEnd(leftRows, leftKey, i);
+                int rightEnd = runEnd(rightRows, rightKey, j);
+                for (int leftAt = i; leftAt < leftEnd; leftAt++) {
+                    for (int rightAt = j; rightAt < rightEnd; rightAt++) {
+                        Row combined = written(true, leftRows.get(leftAt), rightRows.get(rightAt));
+                        if (matched(plan.condition(), combined, shape)) rows.add(combined);
+                    }
+                }
+                i = leftEnd;
+                j = rightEnd;
+            }
+        }
+        return new Table(shape.schema(), rows);
+    }
+
+    /** Rows of one side in join-key order. An index supplies that order. Null keys sort last. */
+    private List<Row> mergeInput(Plan side, String tableName, Table raw, Table other, ExpressionAst condition,
+                                 Database database) {
+        String column = columnFor(tableName, raw, other, condition).name();
+        List<Row> rows = new ArrayList<>();
+        if (database.index(tableName, column).isPresent()) {
+            for (int position : database.index(tableName, column).orElseThrow().positionsInKeyOrder()) {
+                rows.add(raw.rows().get(position));
+            }
+        } else {
+            rows.addAll(raw.rows());
+            int key = raw.columnIndex(column);
+            rows.sort((left, right) -> compareKeys(left.valueAt(key), right.valueAt(key)));
+        }
+        Table ordered = new Table(raw.schema(), rows);
+        if (side instanceof FilterPlan filter) ordered = new Table(ordered.schema(), keep(filter.predicate(), ordered));
+        return ordered.qualifiedBy(tableName).rows();
+    }
+
+    private static int compareKeys(Object left, Object right) {
+        boolean leftNull = NullValue.isNull(left);
+        boolean rightNull = NullValue.isNull(right);
+        if (leftNull || rightNull) return Boolean.compare(leftNull, rightNull);
+        return Values.compare(left, right);
+    }
+
+    private static int runEnd(List<Row> rows, int key, int start) {
+        Object value = rows.get(start).valueAt(key);
+        int end = start + 1;
+        while (end < rows.size()) {
+            Object next = rows.get(end).valueAt(key);
+            if (NullValue.isNull(next) || Values.compare(next, value) != 0) break;
+            end++;
+        }
+        return end;
     }
 
     private Table indexNestedLoop(JoinPlan plan, Database database) {

@@ -281,16 +281,21 @@ final class PlanTreePanel extends JPanel {
 
     static String label(Plan plan) {
         if (plan instanceof ScanPlan scan) return scan.tableName();
-        if  (plan instanceof ScanPlan scan) return scan.tableName();
         if (plan instanceof IndexScanPlan scan) return scan.tableName();
+
         if (plan instanceof JoinPlan join) {
-          String method = switch (join.method()) {
-              case HASH -> "Hash join";
-              case NESTED_LOOP -> "Nested loop";
-              case INDEX_NESTED_LOOP -> "Index nested loop";
+            String method = switch (join.method()) {
+                case HASH -> "Hash join";
+                case NESTED_LOOP -> "Nested loop";
+                case INDEX_NESTED_LOOP -> "Index nested loop";
+                case MERGE -> "Merge join";
          };
-      return join.type() == JoinType.INNER ? method : method + " (" + join.type() + ")";
-  }
+
+         return join.type() == JoinType.INNER
+                 ? method
+                 : method + " (" + join.type() + ")";
+        }
+
         return plan.getClass().getSimpleName().replaceFirst("Plan$", "");
     }
 

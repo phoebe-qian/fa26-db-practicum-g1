@@ -55,6 +55,13 @@ public final class ColumnIndex {
         return rows;
     }
 
+    /** Positions in join-key order. The positions of one key stay in table order. */
+    public List<Integer> positionsInKeyOrder() {
+        List<Integer> rows = new ArrayList<>();
+        positions.values().forEach(rows::addAll);
+        return rows;
+    }
+
     public int distinctValues() { return positions.size(); }
 
     private static Class<?> kindOf(Object value) {

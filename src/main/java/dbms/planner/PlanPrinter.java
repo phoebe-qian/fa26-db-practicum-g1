@@ -96,6 +96,7 @@ public final class PlanPrinter {
     }
 
     private static List<String> joinSteps(JoinPlan join, JoinCandidate candidate, Database database) {
+        if (candidate.label().startsWith("Merge join")) return mergeSteps(join, database);
         Matcher order = READ_ORDER.matcher(candidate.label());
         if (!order.find()) return List.of();
         String firstName = order.group(1);
@@ -139,7 +140,38 @@ public final class PlanPrinter {
 
     /** Returns a string indicating which rows are kept by the join. */
     private static String keeps(JoinType type) {
-       return type == JoinType.INNER ? "" : " (" + type + " join keeps unmatched rows)";
+        return type == JoinType.INNER ? "" : " (" + type + " join keeps unmatched rows)";
+    }
+
+    /** Written order. An indexed key is read in index order. The other key is sorted. */
+    private static List<String> mergeSteps(JoinPlan join, Database database) {
+        CostBasedPlanner costs = new CostBasedPlanner();
+        List<String> steps = new ArrayList<>();
+        steps.addAll(mergeSide(join.left(), join.condition(), costs, database));
+        steps.addAll(mergeSide(join.right(), join.condition(), costs, database));
+        steps.add(charge("Merge " + expression(join.condition()),
+                CostBasedPlanner.perRowCost() * (costs.cardinality(join.left(), database)
+                        + costs.cardinality(join.right(), database)), 1));
+        return steps;
+    }
+
+    private static List<String> mergeSide(Plan side, ExpressionAst condition,
+                                          CostBasedPlanner costs, Database database) {
+        List<String> steps = new ArrayList<>(sideSteps(side, 1, costs, database));
+        String tableName = tableName(side);
+        String column = columnForTable(condition, tableName);
+        String key = column == null ? tableName : tableName + "." + column;
+
+        if (column != null && database.index(tableName, column).isPresent()) {
+            String index = database.indexName(tableName, column).orElse(key);
+            int bracket = steps.get(0).lastIndexOf(" [");
+            steps.set(0, "Read " + key + " in " + index + " order"
+                    + steps.get(0).substring(bracket));
+        } else {
+            steps.add(charge("Sort " + key,
+                    CostBasedPlanner.sortCost(costs.cardinality(side, database)), 1));
+        }
+        return steps;
     }
 
     /** One pass of a scan, and of a filter over it. {@code times} is how often this join repeats that pass. */

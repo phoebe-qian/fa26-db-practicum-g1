@@ -29,20 +29,24 @@ public final class PlanEditor {
         List<Choice> choices = new ArrayList<>();
         if (selected instanceof JoinPlan join) {
             for (JoinMethod method : JoinMethod.values()) {
-                for (boolean leftFirst : List.of(true, false)) {
+                for (boolean leftFirst : method == JoinMethod.MERGE ? List.of(true) : List.of(true, false)) {
                     String label = switch (method) {
                         case NESTED_LOOP -> "Nested loop, read ";
                         case INDEX_NESTED_LOOP -> "Index nested loop, read ";
                         case HASH -> "Hash join, build ";
+                        case MERGE -> "Merge join";
                     };
-                    label += leftFirst ? "left input first" : "right input first";
+                    if (method != JoinMethod.MERGE) label += leftFirst ? "left input first" : "right input first";
                     if (join.method() == method && join.readLeftFirst() == leftFirst) label += " (current)";
                     try {
                         JoinPlan alternative = costs.joinAlternatives(join, database).stream()
                                 .filter(p -> p.method() == method && p.readLeftFirst() == leftFirst)
-                                .findFirst().orElseThrow(() -> new IllegalArgumentException(
-                                        method == JoinMethod.HASH ? "Hash join requires equality between the two inputs."
-                                                : "Index nested loop requires equality and an index on the inner join column."));
+                                .findFirst().orElseThrow(() -> new IllegalArgumentException(switch (method) {
+                                    case HASH -> "Hash join requires equality between the two inputs.";
+                                    case MERGE -> "Merge join requires equality between the two inputs.";
+                                    case INDEX_NESTED_LOOP -> "Index nested loop requires equality and an index on the inner join column.";
+                                    case NESTED_LOOP -> "Nested loop is unavailable.";
+                                }));
                         boolean changed = join.method() != method || join.readLeftFirst() != leftFirst;
                         if (changed && belowLimit(root, selected)) {
                             throw new IllegalArgumentException("Changing row order below LIMIT can change which rows are returned.");

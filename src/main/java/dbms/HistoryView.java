@@ -151,7 +151,7 @@ final class HistoryView extends JPanel implements Scrollable {
 
     private static boolean isPlan(String line) {
         return line.startsWith("Nested loop join, ") || line.startsWith("Index nested loop join, ")
-                || line.startsWith("Hash join, ");
+                || line.startsWith("Hash join, ") || line.startsWith("Merge join, ");
     }
 
     private static int optionAt(JTextArea grid, Point point, List<Option> options) {

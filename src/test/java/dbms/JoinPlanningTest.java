@@ -53,6 +53,51 @@ class JoinPlanningTest {
         assertEquals("Index nested loop, read people then orders", chosen(plan(indexed, "SELECT * " + JOIN)));
     }
 
+    @Test void mergeJoinMatchesNestedLoopWhenBothKeysAreIndexed() {
+        Database database = new Database();
+        database.addTable("people", peopleTable(List.of(
+                new Row(List.of(1L, "Ada")),
+                new Row(List.of(1L, "Amy")),
+                new Row(List.of(2L, "Lin")),
+                new Row(List.of(30.0, "Thirty")),
+                new Row(List.of(NullValue.INSTANCE, "Nobody")))));
+        database.addTable("orders", ordersTable(List.of(
+                new Row(List.of(10L, 1L, "pen")),
+                new Row(List.of(11L, 1L, "ink")),
+                new Row(List.of(12L, 2L, "cap")),
+                new Row(List.of(13L, 30L, "pin")),
+                new Row(List.of(14L, NullValue.INSTANCE, "ghost")),
+                new Row(List.of(15L, 9L, "orphan")))));
+        createIndex(database, "CREATE INDEX people_idx ON people (id)");
+        createIndex(database, "CREATE INDEX person_idx ON orders (person_id)");
+        String sql = "SELECT people.name, orders.item " + JOIN;
+        assertEquals("Merge join, people then orders", chosen(plan(database, sql)));
+        assertSameRows(database, sql);
+
+        List<String> lines = explain(database, sql);
+        assertTrue(lines.stream().anyMatch(line -> line.startsWith("Merge join, people then orders (chosen)")));
+        assertTrue(lines.stream().anyMatch(line -> line.contains("Read people.id in people_idx order")));
+        assertTrue(lines.stream().anyMatch(line -> line.contains("Read orders.person_id in person_idx order")));
+        assertTrue(lines.stream().noneMatch(line -> line.contains("Sort ")));
+        assertCostsAlign(lines);
+    }
+
+    @Test void mergeJoinSortsOnlyTheUnorderedSide() {
+        Database database = seeded();
+        List<String> lines = explain(database, "SELECT * " + JOIN);
+        assertTrue(lines.stream().anyMatch(line -> line.contains("Sort people.id")));
+        assertTrue(lines.stream().anyMatch(line -> line.contains("Sort orders.person_id")));
+        assertTrue(lines.stream().anyMatch(line -> line.contains("Merge people.id = orders.person_id")));
+        assertFalse(chosen(plan(database, "SELECT * " + JOIN)).startsWith("Merge join"));
+
+        createIndex(database, "CREATE INDEX person_idx ON orders (person_id)");
+        lines = explain(database, "SELECT * " + JOIN);
+        assertTrue(lines.stream().anyMatch(line -> line.contains("Read orders.person_id in person_idx order")));
+        assertTrue(lines.stream().anyMatch(line -> line.contains("Sort people.id")));
+        assertTrue(lines.stream().noneMatch(line -> line.contains("Sort orders.person_id")));
+        assertCostsAlign(lines);
+    }
+
     @Test void filterEstimateUsesIndexDistinctNotAScan() {
         String sql = "SELECT people.name, orders.item " + JOIN + " WHERE orders.item = 'pen'";
         Database plain = ordersWithTwoItems(80, 100);
@@ -191,7 +236,8 @@ class JoinPlanningTest {
         assertTrue(lines.get(2).startsWith("1. Scan people"), lines::toString);
         assertCostsAlign(lines);
         assertEquals(1, lines.stream().filter(line -> line.startsWith("Nested loop")).count());
-        assertTrue(lines.stream().noneMatch(line -> line.startsWith("Hash join") || line.startsWith("Index nested loop")));
+        assertTrue(lines.stream().noneMatch(line -> line.startsWith("Hash join")
+                || line.startsWith("Index nested loop") || line.startsWith("Merge join")));
 
         Database empty = new Database();
         run(empty, "CREATE TABLE people (id INTEGER, name TEXT)");
