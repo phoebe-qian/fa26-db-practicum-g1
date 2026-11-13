@@ -8,11 +8,14 @@ import dbms.parser.ast.ExpressionAst;
 import dbms.parser.ast.JoinType;
 import dbms.planner.PlanPrinter;
 import dbms.planner.plan.*;
+import dbms.storage.TablePages;
 import dbms.parser.ast.OrderByAst;
 import dbms.parser.ast.AggregateAst;
 import dbms.parser.ast.AggregateFunction;
 import dbms.parser.ast.LiteralAst;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.util.LinkedHashMap;
@@ -27,6 +30,12 @@ public final class SimpleEvaluator implements Evaluator {
     private final ExpressionEvaluator expressions = new ExpressionEvaluator();
 
     @Override public Table evaluate(Plan plan, Database database) {
+        if (streams(plan)) return stream(plan, database);
+        return run(plan, database);
+    }
+
+    /** Sort, group, distinct, join, index scan, and writes. A scan here is {@link Database#table}. */
+    private Table run(Plan plan, Database database) {
         if (plan instanceof ExplainPlan explain) {
             return new Table(List.of(new Column("plan", ColumnType.TEXT)),
                     PlanPrinter.lines(explain.input(), database).stream().map(line -> new Row(List.of(line))).toList());
@@ -163,7 +172,7 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table filter(FilterPlan plan, Database database) {
-        Table input = evaluate(plan.input(), database);
+        Table input = run(plan.input(), database);
         return new Table(input.schema(), keep(plan.predicate(), input));
     }
 
@@ -186,7 +195,7 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table groupBy(GroupByPlan plan, Database database) {
-        Table input = evaluate(plan.input(), database);
+        Table input = run(plan.input(), database);
         Map<List<Object>, List<Row>> groups = new LinkedHashMap<>();
 
         for (Row row : input.rows()) {
@@ -300,7 +309,7 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table sort(SortPlan plan, Database database) {
-        Table input = evaluate(plan.input(), database);
+        Table input = run(plan.input(), database);
         List<Row> rows = new ArrayList<>(input.rows());
 
         rows.sort((left, right) -> {
@@ -330,7 +339,7 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table project(ProjectPlan plan, Database database) {
-        Table input = evaluate(plan.input(), database);
+        Table input = run(plan.input(), database);
         if (plan.expressions().size() == 1 && plan.expressions().get(0) instanceof ColumnAst column
                 && column.name().equals("*")) return input;
 
@@ -344,16 +353,193 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table distinct(DistinctPlan plan, Database database) {
-        Table input = evaluate(plan.input(), database);
+        Table input = run(plan.input(), database);
         List<Row> rows = input.rows().stream().distinct().toList();
         return new Table(input.schema(), rows);
     }
 
     /** Keeps the first {@code count} rows of the input, in input order. */
     private Table limit(LimitPlan plan, Database database) {
-        Table input = evaluate(plan.input(), database);
+        Table input = run(plan.input(), database);
         List<Row> rows = input.rows().stream().limit(plan.count()).toList();
         return new Table(input.schema(), rows);
+    }
+
+    /** Filter, project, and limit directly on a scan. Anything else still goes through {@link #run}. */
+    private static boolean streams(Plan plan) {
+        if (child(plan) == null) return false;
+        while (child(plan) != null) plan = child(plan);
+        return plan instanceof ScanPlan;
+    }
+
+    private static Plan child(Plan plan) {
+        if (plan instanceof FilterPlan filter) return filter.input();
+        if (plan instanceof ProjectPlan project) return project.input();
+        if (plan instanceof LimitPlan limit) return limit.input();
+        return null;
+    }
+
+    /** Pulls rows until a limit is met. The result table is built here, for the client. */
+    private Table stream(Plan plan, Database database) {
+        List<Plan> steps = new ArrayList<>();
+        Plan node = plan;
+        while (child(node) != null) {
+            steps.add(node);
+            node = child(node);
+        }
+        Collections.reverse(steps);
+        Source source = openScan((ScanPlan) node, database);
+        try {
+            for (Plan step : steps) source = wrap(step, source);
+            Table shape = source.shape();
+            List<Row> rows = new ArrayList<>();
+            for (Row row = source.next(); row != null; row = source.next()) rows.add(row);
+            return new Table(shape.schema(), rows);
+        } finally {
+            source.close();
+        }
+    }
+
+    private Source openScan(ScanPlan scan, Database database) {
+        if (database.bufferStatistics().isEmpty()) return new MemorySource(database.table(scan.tableName()));
+        return new PageSource(database.cursor(scan.tableName()));
+    }
+
+    private Source wrap(Plan step, Source input) {
+        if (step instanceof FilterPlan filter) return new FilterSource(input, filter.predicate());
+        if (step instanceof ProjectPlan project) return new ProjectSource(input, project);
+        return new LimitSource(input, ((LimitPlan) step).count());
+    }
+
+    private interface Source extends AutoCloseable {
+        Table shape();
+        /** The next row, or null when the input is exhausted. */
+        Row next();
+        @Override void close();
+    }
+
+    private static final class MemorySource implements Source {
+        private final Table table;
+        private final Table shape;
+        private int index;
+
+        private MemorySource(Table table) {
+            this.table = table;
+            shape = new Table(table.schema(), List.of());
+        }
+
+        @Override public Table shape() { return shape; }
+
+        @Override public Row next() {
+            if (index >= table.rows().size()) return null;
+            return table.rows().get(index++);
+        }
+
+        @Override public void close() { }
+    }
+
+    private static final class PageSource implements Source {
+        private final TablePages.Cursor cursor;
+        private final Table shape;
+        private boolean closed;
+
+        private PageSource(TablePages.Cursor cursor) {
+            this.cursor = cursor;
+            shape = new Table(cursor.schema(), List.of());
+        }
+
+        @Override public Table shape() { return shape; }
+
+        @Override public Row next() {
+            try {
+                return cursor.advance() ? cursor.row() : null;
+            } catch (IOException e) {
+                throw new UncheckedIOException("Unable to read table pages", e);
+            }
+        }
+
+        @Override public void close() {
+            if (closed) return;
+            closed = true;
+            cursor.close();
+        }
+    }
+
+    private final class FilterSource implements Source {
+        private final Source input;
+        private final ExpressionAst predicate;
+
+        private FilterSource(Source input, ExpressionAst predicate) {
+            this.input = input;
+            this.predicate = predicate;
+        }
+
+        @Override public Table shape() { return input.shape(); }
+
+        @Override public Row next() {
+            while (true) {
+                Row row = input.next();
+                if (row == null) return null;
+                if (passes(predicate, row, input.shape())) return row;
+            }
+        }
+
+        @Override public void close() { input.close(); }
+    }
+
+    private final class ProjectSource implements Source {
+        private final Source input;
+        private final ProjectPlan plan;
+        private final boolean identity;
+        private final Table shape;
+
+        private ProjectSource(Source input, ProjectPlan plan) {
+            this.input = input;
+            this.plan = plan;
+            identity = plan.expressions().size() == 1 && plan.expressions().get(0) instanceof ColumnAst column
+                    && column.name().equals("*");
+            if (identity) {
+                shape = input.shape();
+            } else {
+                List<Column> schema = plan.expressions().stream()
+                        .map(expression -> projectedColumn(expression, input.shape())).toList();
+                shape = new Table(schema, List.of());
+            }
+        }
+
+        @Override public Table shape() { return shape; }
+
+        @Override public Row next() {
+            Row row = input.next();
+            if (row == null || identity) return row;
+            List<Object> values = plan.expressions().stream()
+                    .map(expression -> expressions.evaluate(expression, row, input.shape())).toList();
+            return new Row(values);
+        }
+
+        @Override public void close() { input.close(); }
+    }
+
+    private static final class LimitSource implements Source {
+        private final Source input;
+        private long remaining;
+
+        private LimitSource(Source input, long count) {
+            this.input = input;
+            remaining = count;
+        }
+
+        @Override public Table shape() { return input.shape(); }
+
+        @Override public Row next() {
+            if (remaining == 0) return null;
+            Row row = input.next();
+            if (row == null) return null;
+            remaining--;
+            return row;
+        }
+
+        @Override public void close() { input.close(); }
     }
 
     private Column projectedColumn(ExpressionAst expression, Table input) {
@@ -791,7 +977,7 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table qualify(Plan side, Database database) {
-        Table table = evaluate(side, database);
+        Table table = run(side, database);
         String name = scannedTable(side);
         return name == null ? table : table.qualifiedBy(name);
     }

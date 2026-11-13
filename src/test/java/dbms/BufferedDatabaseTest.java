@@ -158,6 +158,44 @@ class BufferedDatabaseTest {
         assertTrue(store.closed);
     }
 
+    /** A limit on a scan stops after the first heap page. Planning still reads the table to price it. */
+    @Test void limitOnAScanMissesFewerHeapPagesThanTheTableHas() throws IOException {
+        Path file = directory.resolve("limit.db");
+        try (var db = new Database(new FilePageStore(file), 1)) {
+            List<Row> rows = new ArrayList<>();
+            for (long i = 0; i < 500; i++) rows.add(new Row(List.of(i)));
+            db.addTable("data", new Table(List.of(new Column("id", ColumnType.INTEGER)), rows));
+            long heapPages = Files.size(file) / PageStore.PAGE_SIZE;
+            assertTrue(heapPages > 1);
+            var plan = new CostBasedPlanner().plan(
+                    new JSqlParserAdapter().parse("SELECT id FROM data LIMIT 1"), db);
+            db.addTable("pad", new Table(List.of(new Column("id", ColumnType.INTEGER)),
+                    List.of(new Row(List.of(0L)))));
+            var before = db.bufferStatistics().orElseThrow();
+            Table result = new SimpleEvaluator().evaluate(plan, db);
+            var after = db.bufferStatistics().orElseThrow();
+            assertEquals(List.of(new Column("id", ColumnType.INTEGER)), result.schema());
+            assertEquals(List.of(new Row(List.of(0L))), result.rows());
+            assertEquals(0, after.pinnedPages());
+            assertTrue(after.misses() - before.misses() < heapPages);
+        }
+    }
+
+    @Test void whereAndProjectionReturnAnOverflowText() throws IOException {
+        String text = "overflow ".repeat(800);
+        assertTrue(text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > PageStore.PAGE_SIZE);
+        Table table = new Table(
+                List.of(new Column("id", ColumnType.INTEGER), new Column("note", ColumnType.TEXT)),
+                List.of(new Row(List.of(1L, "short")), new Row(List.of(2L, text)), new Row(List.of(3L, "tail"))));
+        try (var memory = new Database(); var buffered = Database.temporary(1)) {
+            memory.addTable("data", table);
+            buffered.addTable("data", table);
+            String sql = "SELECT note FROM data WHERE id >= 2";
+            assertEquals(run(memory, sql), run(buffered, sql));
+            assertEquals(0, buffered.bufferStatistics().orElseThrow().pinnedPages());
+        }
+    }
+
     @Test void emptyTablesAndClosedDatabaseBehaveConsistently() throws IOException {
         var db = Database.temporary(1);
         run(db, "CREATE TABLE empty (id INTEGER)");
