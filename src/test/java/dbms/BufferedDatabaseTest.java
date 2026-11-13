@@ -196,6 +196,49 @@ class BufferedDatabaseTest {
         }
     }
 
+    @Test void integerAndANullThatIsNotLastSelectBack() throws IOException {
+        try (var db = Database.temporary(1)) {
+            db.addTable("data", new Table(
+                    List.of(new Column("n", ColumnType.INTEGER), new Column("missing", ColumnType.INTEGER),
+                            new Column("tail", ColumnType.TEXT)),
+                    List.of(new Row(List.of(Integer.valueOf(7), NullValue.INSTANCE, "after")))));
+            Table selected = run(db, "SELECT * FROM data");
+            assertEquals(List.of("n", "missing", "tail"), selected.schema().stream().map(Column::name).toList());
+            assertEquals(List.of(7L, NullValue.INSTANCE, "after"), selected.rows().get(0).values());
+            assertEquals(0, db.bufferStatistics().orElseThrow().pinnedPages());
+        }
+    }
+
+    /** The null sits before the overflow text, so the scan must skip that column before the pointer. */
+    @Test void overflowTextAfterANullLeavesNothingPinned() throws IOException {
+        String text = "overflow ".repeat(800);
+        assertTrue(text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > PageStore.PAGE_SIZE);
+        Table table = new Table(
+                List.of(new Column("id", ColumnType.INTEGER), new Column("gap", ColumnType.INTEGER),
+                        new Column("note", ColumnType.TEXT)),
+                List.of(new Row(List.of(1L, 0L, "short")),
+                        new Row(List.of(2L, NullValue.INSTANCE, text)),
+                        new Row(List.of(3L, NullValue.INSTANCE, "tail"))));
+        try (var db = Database.temporary(1)) {
+            db.addTable("data", table);
+            assertEquals(List.of(new Row(List.of(text)), new Row(List.of("tail"))),
+                    run(db, "SELECT note FROM data WHERE id >= 2").rows());
+            assertEquals(0, db.bufferStatistics().orElseThrow().pinnedPages());
+        }
+    }
+
+    @Test void replaceTableRejectsAStringInAnIntegerColumn() throws IOException {
+        try (var db = Database.temporary(1)) {
+            Table stored = new Table(List.of(new Column("id", ColumnType.INTEGER)),
+                    List.of(new Row(List.of(1L)), new Row(List.of(2L))));
+            db.addTable("nums", stored);
+            Table mismatch = new Table(stored.schema(), List.of(new Row(List.of("nope"))));
+            assertThrows(IllegalArgumentException.class, () -> db.replaceTable("nums", mismatch));
+            assertEquals(stored, db.table("nums"));
+            assertEquals(stored.rows(), run(db, "SELECT * FROM nums").rows());
+        }
+    }
+
     @Test void emptyTablesAndClosedDatabaseBehaveConsistently() throws IOException {
         var db = Database.temporary(1);
         run(db, "CREATE TABLE empty (id INTEGER)");
