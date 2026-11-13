@@ -61,6 +61,12 @@ class PlanTreePanelTest {
             assertEquals("a", PlanTreePanel.label(new ScanPlan("a")));
             assertEquals("b", PlanTreePanel.label(new ScanPlan("b")));
             assertEquals("c", PlanTreePanel.label(new ScanPlan("c")));
+            assertEquals("Nested loop (LEFT)", PlanTreePanel.label(new JoinPlan(
+                    new ScanPlan("a"), new ScanPlan("b"), new LiteralAst(true), JoinType.LEFT)));
+            assertEquals("Nested loop (RIGHT)", PlanTreePanel.label(new JoinPlan(
+                    new ScanPlan("a"), new ScanPlan("b"), new LiteralAst(true), JoinType.RIGHT)));
+            assertEquals("Nested loop (FULL)", PlanTreePanel.label(new JoinPlan(
+                    new ScanPlan("a"), new ScanPlan("b"), new LiteralAst(true), JoinType.FULL)));
             assertEquals(Color.GRAY.getRGB(), image.getRGB(275, 85));
             assertEquals(Color.GRAY.getRGB(), image.getRGB(190, 105));
             assertEquals(Color.GRAY.getRGB(), image.getRGB(445, 105));

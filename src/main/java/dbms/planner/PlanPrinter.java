@@ -149,7 +149,7 @@ public final class PlanPrinter {
         List<String> steps = new ArrayList<>();
         steps.addAll(mergeSide(join.left(), join.condition(), costs, database));
         steps.addAll(mergeSide(join.right(), join.condition(), costs, database));
-        steps.add(charge("Merge " + expression(join.condition()),
+        steps.add(charge("Merge " + expression(join.condition()) + keeps(join.type()),
                 CostBasedPlanner.perRowCost() * (costs.cardinality(join.left(), database)
                         + costs.cardinality(join.right(), database)), 1));
         return steps;

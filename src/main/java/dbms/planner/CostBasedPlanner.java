@@ -200,8 +200,9 @@ public final class CostBasedPlanner implements Planner {
         List<ExpressionAst> above = new ArrayList<>();
 
         JoinType type = select.join().orElseThrow().joinType();
-        boolean pushLeft = type == JoinType.INNER || type == JoinType.LEFT;
-        boolean pushRight = type == JoinType.INNER || type == JoinType.RIGHT;
+        // Push onto a side only when the other side is not preserved.
+        boolean pushLeft = !type.preservesRight();
+        boolean pushRight = !type.preservesLeft();
 
         if (select.where().isPresent()) {
             for (ExpressionAst clause : clauses(select.where().get())) {
@@ -254,8 +255,8 @@ public final class CostBasedPlanner implements Planner {
         boolean equality = comparison.operator() == BinaryOperator.EQUAL && leftKey != null && rightKey != null;
 
         List<Priced> priced = new ArrayList<>();
-        priced.add(nestedLoop(left, right, true, leftName, rightName, database));
-        priced.add(nestedLoop(left, right, false, leftName, rightName, database));
+        priced.add(nestedLoop(left, right, true, leftName, rightName, type, database));
+        priced.add(nestedLoop(left, right, false, leftName, rightName, type, database));
         if (equality) {
             if (database.index(rightName, rightKey.name()).isPresent()) {
                 priced.add(indexLoop(left, right, true, leftName, rightName, rightKey.name(), type, database));
@@ -263,8 +264,8 @@ public final class CostBasedPlanner implements Planner {
             if (database.index(leftName, leftKey.name()).isPresent()) {
                 priced.add(indexLoop(left, right, false, leftName, rightName, leftKey.name(), type, database));
             }
-            priced.add(mergeJoin(left, right, leftName, rightName, leftKey.name(), rightKey.name(), database));
-            priced.add(hashJoin(left, right, leftName, rightName, database));
+            priced.add(mergeJoin(left, right, leftName, rightName, leftKey.name(), rightKey.name(), type, database));
+            priced.add(hashJoin(left, right, leftName, rightName, type, database));
         }
         return priced;
     }
@@ -344,12 +345,14 @@ public final class CostBasedPlanner implements Planner {
     }
 
     private Priced nestedLoop(Plan left, Plan right, boolean readLeftFirst, String leftName, String rightName,
-                              Database database) {
+                              JoinType type, Database database) {
         Plan outer = readLeftFirst ? left : right;
         Plan inner = readLeftFirst ? right : left;
         String outerName = readLeftFirst ? leftName : rightName;
         String innerName = readLeftFirst ? rightName : leftName;
         double cost = cost(outer, database) + card(outer, database) * cost(inner, database);
+        if (type.preservesLeft()) cost += database.table(leftName).rows().size() * CPU_OPERATOR_COST;
+        if (type.preservesRight()) cost += database.table(rightName).rows().size() * CPU_OPERATOR_COST;
         return new Priced(JoinMethod.NESTED_LOOP, readLeftFirst,
                 "Nested loop, read " + outerName + " then " + innerName, cost);
     }
@@ -378,11 +381,13 @@ public final class CostBasedPlanner implements Planner {
      * Otherwise it is sorted, at {@code 0.25 * rows * log2(rows)}. Listed before hash, so a tie runs this.
      */
     private Priced mergeJoin(Plan left, Plan right, String leftName, String rightName, String leftColumn,
-                             String rightColumn, Database database) {
+                             String rightColumn, JoinType type, Database database) {
         double cost = cost(left, database) + cost(right, database)
                 + sortCost(left, leftName, leftColumn, database)
                 + sortCost(right, rightName, rightColumn, database)
                 + CPU_OPERATOR_COST * (card(left, database) + card(right, database));
+        if (type.preservesLeft()) cost += database.table(leftName).rows().size() * CPU_OPERATOR_COST;
+        if (type.preservesRight()) cost += database.table(rightName).rows().size() * CPU_OPERATOR_COST;
         return new Priced(JoinMethod.MERGE, true,
                 "Merge join, " + leftName + " then " + rightName, cost);
     }
@@ -399,12 +404,15 @@ public final class CostBasedPlanner implements Planner {
     }
 
     /** Builds on the smaller post-filter estimate. A tie builds the written left table. */
-    private Priced hashJoin(Plan left, Plan right, String leftName, String rightName, Database database) {
+    private Priced hashJoin(Plan left, Plan right, String leftName, String rightName, JoinType type,
+                            Database database) {
         boolean buildLeft = card(left, database) <= card(right, database);
         Plan build = buildLeft ? left : right;
         Plan probe = buildLeft ? right : left;
         double cost = cost(build, database) + cost(probe, database)
                 + CPU_OPERATOR_COST * (card(build, database) + card(probe, database));
+        if (type.preservesLeft()) cost += database.table(leftName).rows().size() * CPU_OPERATOR_COST;
+        if (type.preservesRight()) cost += database.table(rightName).rows().size() * CPU_OPERATOR_COST;
         String buildName = buildLeft ? leftName : rightName;
         String probeName = buildLeft ? rightName : leftName;
         return new Priced(JoinMethod.HASH, buildLeft,

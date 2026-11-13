@@ -625,15 +625,17 @@ public final class SimpleEvaluator implements Evaluator {
             }
 
             // Some indexes omit NULL keys. Add any rows not returned by the index.
+            // Nulls sort last, so they stay at the end. A non-null row is out of key order.
+            int key = raw.columnIndex(column);
+            boolean appendedNonNull = false;
             for (int i = 0; i < included.length; i++) {
                 if (!included[i]) {
-                    rows.add(raw.rows().get(i));
+                    Row missing = raw.rows().get(i);
+                    rows.add(missing);
+                    if (!NullValue.isNull(missing.valueAt(key))) appendedNonNull = true;
                 }
             }
-
-            // Restore complete key order, including any rows omitted by the index.
-            if (rows.size() != raw.rows().size()) {
-                int key = raw.columnIndex(column);
+            if (appendedNonNull) {
                 rows.sort((left, right) -> compareKeys(left.valueAt(key), right.valueAt(key)));
             }
         } else {
