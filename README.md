@@ -158,7 +158,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - The caller owns the store and closes it after the pool
 - Access is single-threaded. While the pool is active, page reads and writes go through it
 - The terminal and window store table rows through `TablePages`
-- A table may span pages, including a value larger than one page. NULLs, numbers, and UTF-8 text are stored
+- A table may span pages. A heap page holds whole rows, and a text value that does not fit on an empty page is a pointer to overflow pages. NULLs, numbers, and UTF-8 text are stored
 - SQL reads those pages through the pool, then materializes a `Table` for the evaluator
 - Index trees, schemas, query results, and the window's startup snapshot stay in memory
 - Pool capacity limits cached page bytes, not total process memory
