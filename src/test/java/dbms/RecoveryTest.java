@@ -161,13 +161,13 @@ class RecoveryTest {
         assertTrue(recovered(log).index("people", "age").isPresent());
     }
 
-    /** Every kind of row value comes back with its type, including a NULL and text over the writeUTF limit. */
+    /** Every column value comes back with its type, including a NULL and text over the writeUTF limit. */
     @Test void everyValueTypeRoundTrips(@TempDir Path dir) throws IOException {
         Path log = dir.resolve("db.log");
         Table table = new Table(
                 List.of(new Column("a", ColumnType.INTEGER), new Column("b", ColumnType.DOUBLE),
                         new Column("c", ColumnType.TEXT), new Column("d", ColumnType.TEXT), new Column("e", ColumnType.TEXT)),
-                List.of(new Row(List.of(7L, 1.5, "é".repeat(40_000), NullValue.INSTANCE, true))));
+                List.of(new Row(List.of(7L, 1.5, "é".repeat(40_000), NullValue.INSTANCE, "yes"))));
         recovered(log).addTable("values_table", table);
 
         assertEquals(table, recovered(log).table("values_table"));

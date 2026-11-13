@@ -23,10 +23,14 @@ import java.util.Set;
 
 /**
  * Immutable table versions encoded across cached pages. Metadata lives in the session's catalog.
- * A heap page holds whole rows. A text value that does not fit on an empty page is stored on
- * overflow pages. A write builds new pages. Superseded versions are recycled only after the catalog
- * releases them. {@link #read} still builds a whole {@code Table}. {@link #scan} yields one heap page
- * at a time for a filter, projection, or limit.
+ * A heap page holds whole rows. Each slot starts with a null bitmap, one bit per column, then the
+ * present values in column order at the width of {@link Column#type()}. An integer, including a Java
+ * {@code Integer}, and a double are 8 bytes. Text is a 4-byte length and its UTF-8 bytes. A text
+ * length of -1 is an overflow pointer: the next 8 bytes are the first overflow page and the next 4
+ * are the total length. There is no type tag. A text value that does not fit on an empty page is
+ * stored on overflow pages. A write builds new pages. Superseded versions are recycled only after the
+ * catalog releases them. {@link #read} still builds a whole {@code Table}. {@link #scan} yields one
+ * heap page at a time for a filter, projection, or limit.
  */
 public final class TablePages implements AutoCloseable {
     public record Reference(List<Column> schema, int rowCount, int byteLength, List<Long> pages) {
@@ -44,8 +48,8 @@ public final class TablePages implements AutoCloseable {
     /** Page kind and slot count, both big-endian, immediately after the checksum header. */
     private static final int DIRECTORY_PREFACE = 8;
     private static final int SLOT_ENTRY = 8;
-    /** Tag, first overflow page, and total byte length. */
-    private static final int POINTER_BYTES = 1 + Long.BYTES + Integer.BYTES;
+    /** Text length -1, the first overflow page, and the total byte length. */
+    private static final int POINTER_BYTES = Integer.BYTES + Long.BYTES + Integer.BYTES;
     private static final int OVERFLOW_HEADER = PageHeader.SIZE + Integer.BYTES + Long.BYTES;
     private static final int OVERFLOW_CAPACITY = PageStore.PAGE_SIZE - OVERFLOW_HEADER;
     /** Largest row that fits in the single slot of an empty heap page. */
@@ -67,7 +71,7 @@ public final class TablePages implements AutoCloseable {
         requireOpen();
         // Decide every slot before allocating: a row that cannot fit leaves existing versions intact.
         List<StoredRow> rows = new ArrayList<>(table.rows().size());
-        for (Row row : table.rows()) rows.add(plan(row));
+        for (Row row : table.rows()) rows.add(plan(table.schema(), row));
         if (rows.isEmpty()) {
             Reference reference = new Reference(table.schema(), 0, 0, List.of());
             versions.add(reference);
@@ -106,7 +110,7 @@ public final class TablePages implements AutoCloseable {
         }
         if (slots.size() != reference.rowCount()) throw new IOException("Row count does not match the heap pages");
         List<Row> rows = new ArrayList<>(slots.size());
-        for (byte[] slot : slots) rows.add(decodeRow(slot, reference.schema().size()));
+        for (byte[] slot : slots) rows.add(decodeRow(slot, reference.schema()));
         return new Table(reference.schema(), rows);
     }
 
@@ -133,8 +137,12 @@ public final class TablePages implements AutoCloseable {
 
     public BufferPool.Statistics statistics() { return pool.statistics(); }
 
-    private StoredRow plan(Row row) {
-        int columns = row.values().size();
+    private StoredRow plan(List<Column> schema, Row row) {
+        if (row.values().size() != schema.size()) {
+            throw new IllegalArgumentException("Every row must match the schema width");
+        }
+        int columns = schema.size();
+        for (int i = 0; i < columns; i++) requireValue(schema.get(i), row.values().get(i));
         boolean[] overflow = new boolean[columns];
         int[] textLength = new int[columns];
         Arrays.fill(textLength, -1);
@@ -143,7 +151,7 @@ public final class TablePages implements AutoCloseable {
                 textLength[i] = text.getBytes(StandardCharsets.UTF_8).length;
             }
         }
-        while (encodedSize(row, overflow, textLength) > MAX_ROW) {
+        while (encodedSize(schema, row, overflow, textLength) > MAX_ROW) {
             int victim = -1;
             int largest = -1;
             for (int i = 0; i < columns; i++) {
@@ -159,7 +167,7 @@ public final class TablePages implements AutoCloseable {
         for (int i = 0; i < columns; i++) {
             if (overflow[i]) text[i] = ((String) row.values().get(i)).getBytes(StandardCharsets.UTF_8);
         }
-        return new StoredRow(row, overflow, text, encodedSize(row, overflow, textLength));
+        return new StoredRow(schema, row, overflow, text, encodedSize(schema, row, overflow, textLength));
     }
 
     /** Groups whole rows into pages. A row that does not fit in the remainder starts the next page. */
@@ -238,40 +246,44 @@ public final class TablePages implements AutoCloseable {
         var bytes = new ByteArrayOutputStream();
         try (var output = new DataOutputStream(bytes)) {
             List<Object> values = row.row.values();
-            for (int column = 0; column < values.size(); column++) {
-                if (row.overflow[column]) {
-                    output.writeByte(9);
-                    output.writeLong(row.firstPage[column]);
-                    output.writeInt(row.text[column].length);
-                } else {
-                    writeInline(output, values.get(column));
+            byte[] bitmap = new byte[bitmapBytes(row.schema.size())];
+            for (int column = 0; column < row.schema.size(); column++) {
+                if (NullValue.isNull(values.get(column))) setAbsent(bitmap, column);
+            }
+            output.write(bitmap);
+            for (int column = 0; column < row.schema.size(); column++) {
+                if (NullValue.isNull(values.get(column))) continue;
+                switch (row.schema.get(column).type()) {
+                    case INTEGER -> output.writeLong(asLong(values.get(column)));
+                    case DOUBLE -> output.writeDouble((Double) values.get(column));
+                    case TEXT -> {
+                        if (row.overflow[column]) {
+                            output.writeInt(-1);
+                            output.writeLong(row.firstPage[column]);
+                            output.writeInt(row.text[column].length);
+                        } else {
+                            byte[] utf8 = ((String) values.get(column)).getBytes(StandardCharsets.UTF_8);
+                            output.writeInt(utf8.length);
+                            output.write(utf8);
+                        }
+                    }
                 }
             }
         }
         return bytes.toByteArray();
     }
 
-    private static void writeInline(DataOutputStream output, Object value) throws IOException {
-        if (NullValue.isNull(value)) output.writeByte(0);
-        else if (value instanceof Long number) { output.writeByte(1); output.writeLong(number); }
-        else if (value instanceof Double number) { output.writeByte(2); output.writeDouble(number); }
-        else if (value instanceof String text) {
-            output.writeByte(3);
-            byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
-            output.writeInt(utf8.length);
-            output.write(utf8);
-        } else if (value instanceof Integer number) { output.writeByte(4); output.writeInt(number); }
-        else if (value instanceof Float number) { output.writeByte(5); output.writeFloat(number); }
-        else if (value instanceof Boolean flag) { output.writeByte(6); output.writeBoolean(flag); }
-        else if (value instanceof Short number) { output.writeByte(7); output.writeShort(number); }
-        else if (value instanceof Byte number) { output.writeByte(8); output.writeByte(number); }
-        else throw new IllegalArgumentException("Cannot store value of type " + value.getClass().getName());
-    }
-
-    private Row decodeRow(byte[] slot, int columns) throws IOException {
+    private Row decodeRow(byte[] slot, List<Column> schema) throws IOException {
         try (var input = new DataInputStream(new ByteArrayInputStream(slot))) {
-            List<Object> values = new ArrayList<>(columns);
-            for (int column = 0; column < columns; column++) values.add(readValue(input));
+            byte[] bitmap = readBitmap(input, schema.size());
+            List<Object> values = new ArrayList<>(schema.size());
+            for (int column = 0; column < schema.size(); column++) {
+                if (isAbsent(bitmap, column)) {
+                    values.add(NullValue.INSTANCE);
+                    continue;
+                }
+                values.add(readPresent(input, schema.get(column)));
+            }
             if (input.available() != 0) throw new IOException("Slot is not one complete row");
             return new Row(values);
         } catch (EOFException e) {
@@ -279,27 +291,20 @@ public final class TablePages implements AutoCloseable {
         }
     }
 
-    private Object readValue(DataInputStream input) throws IOException {
-        return switch (input.readUnsignedByte()) {
-            case 0 -> NullValue.INSTANCE;
-            case 1 -> input.readLong();
-            case 2 -> input.readDouble();
-            case 3 -> {
+    private Object readPresent(DataInputStream input, Column column) throws IOException {
+        return switch (column.type()) {
+            case INTEGER -> input.readLong();
+            case DOUBLE -> input.readDouble();
+            case TEXT -> {
                 int length = input.readInt();
+                if (length == -1) {
+                    long first = input.readLong();
+                    int total = input.readInt();
+                    yield new String(readOverflow(first, total), StandardCharsets.UTF_8);
+                }
                 if (length < 0 || length > input.available()) throw new IOException("Invalid text length");
                 yield new String(input.readNBytes(length), StandardCharsets.UTF_8);
             }
-            case 4 -> input.readInt();
-            case 5 -> input.readFloat();
-            case 6 -> input.readBoolean();
-            case 7 -> input.readShort();
-            case 8 -> input.readByte();
-            case 9 -> {
-                long first = input.readLong();
-                int length = input.readInt();
-                yield new String(readOverflow(first, length), StandardCharsets.UTF_8);
-            }
-            default -> throw new IOException("Unknown stored value type");
         };
     }
 
@@ -352,26 +357,54 @@ public final class TablePages implements AutoCloseable {
         return ByteBuffer.wrap(page).getInt(PageHeader.SIZE);
     }
 
-    private static int encodedSize(Row row, boolean[] overflow, int[] textLength) {
-        int total = 0;
+    private static int encodedSize(List<Column> schema, Row row, boolean[] overflow, int[] textLength) {
+        int total = bitmapBytes(schema.size());
         List<Object> values = row.values();
-        for (int i = 0; i < values.size(); i++) {
-            if (textLength[i] >= 0) total += overflow[i] ? POINTER_BYTES : 1 + Integer.BYTES + textLength[i];
-            else total += inlineSize(values.get(i));
+        for (int i = 0; i < schema.size(); i++) {
+            if (NullValue.isNull(values.get(i))) continue;
+            total += switch (schema.get(i).type()) {
+                case INTEGER, DOUBLE -> Long.BYTES;
+                case TEXT -> overflow[i] ? POINTER_BYTES : Integer.BYTES + textLength[i];
+            };
         }
         return total;
     }
 
-    private static int inlineSize(Object value) {
-        if (NullValue.isNull(value)) return 1;
-        if (value instanceof Long) return 1 + Long.BYTES;
-        if (value instanceof Double) return 1 + Double.BYTES;
-        if (value instanceof Integer) return 1 + Integer.BYTES;
-        if (value instanceof Float) return 1 + Float.BYTES;
-        if (value instanceof Boolean) return 2;
-        if (value instanceof Short) return 1 + Short.BYTES;
-        if (value instanceof Byte) return 2;
-        throw new IllegalArgumentException("Cannot store value of type " + value.getClass().getName());
+    /** Column 0 is the low bit of the first byte. A set bit means that column is absent. */
+    private static int bitmapBytes(int columns) { return (columns + 7) >>> 3; }
+
+    private static void setAbsent(byte[] bitmap, int column) {
+        bitmap[column >>> 3] |= (byte) (1 << (column & 7));
+    }
+
+    private static boolean isAbsent(byte[] bitmap, int column) {
+        return (bitmap[column >>> 3] & (1 << (column & 7))) != 0;
+    }
+
+    private static byte[] readBitmap(DataInputStream input, int columns) throws IOException {
+        byte[] bitmap = new byte[bitmapBytes(columns)];
+        input.readFully(bitmap);
+        return bitmap;
+    }
+
+    /** A null matches any column. Anything else must be the Java type of {@link Column#type()}. */
+    private static void requireValue(Column column, Object value) {
+        if (NullValue.isNull(value)) return;
+        boolean matches = switch (column.type()) {
+            case INTEGER -> value instanceof Long || value instanceof Integer;
+            case DOUBLE -> value instanceof Double;
+            case TEXT -> value instanceof String;
+        };
+        if (!matches) {
+            throw new IllegalArgumentException(
+                    "Value does not match " + column.type() + " column \"" + column.name() + "\"");
+        }
+    }
+
+    private static long asLong(Object value) {
+        if (value instanceof Long number) return number;
+        if (value instanceof Integer number) return number.longValue();
+        throw new IllegalArgumentException("Value does not match INTEGER");
     }
 
     private long takePage(List<Long> allocated) throws IOException {
@@ -444,9 +477,9 @@ public final class TablePages implements AutoCloseable {
                     continue;
                 }
                 byte[] bytes = slots.get(slot++);
-                boolean spilled = overflows(bytes);
+                boolean spilled = overflows(bytes, reference.schema());
                 if (spilled) release();
-                current = decodeRow(bytes, reference.schema().size());
+                current = decodeRow(bytes, reference.schema());
                 if (spilled) handle = pool.fetchPage(pinnedId);
                 return true;
             }
@@ -495,26 +528,20 @@ public final class TablePages implements AutoCloseable {
         }
     }
 
-    /** True when any value in the slot is an overflow pointer. */
-    private static boolean overflows(byte[] slot) throws IOException {
+    /** True when any text in the slot is an overflow pointer. The bitmap uses the column schema. */
+    private static boolean overflows(byte[] slot, List<Column> schema) throws IOException {
         try (var input = new DataInputStream(new ByteArrayInputStream(slot))) {
-            while (input.available() > 0) {
-                switch (input.readUnsignedByte()) {
-                    case 0 -> { }
-                    case 1 -> input.skipNBytes(Long.BYTES);
-                    case 2 -> input.skipNBytes(Double.BYTES);
-                    case 3 -> {
+            byte[] bitmap = readBitmap(input, schema.size());
+            for (int column = 0; column < schema.size(); column++) {
+                if (isAbsent(bitmap, column)) continue;
+                switch (schema.get(column).type()) {
+                    case INTEGER, DOUBLE -> input.skipNBytes(Long.BYTES);
+                    case TEXT -> {
                         int length = input.readInt();
+                        if (length == -1) return true;
                         if (length < 0) throw new IOException("Invalid text length");
                         input.skipNBytes(length);
                     }
-                    case 4 -> input.skipNBytes(Integer.BYTES);
-                    case 5 -> input.skipNBytes(Float.BYTES);
-                    case 6 -> input.skipNBytes(1);
-                    case 7 -> input.skipNBytes(Short.BYTES);
-                    case 8 -> input.skipNBytes(1);
-                    case 9 -> { return true; }
-                    default -> throw new IOException("Unknown stored value type");
                 }
             }
         } catch (EOFException e) {
@@ -525,13 +552,15 @@ public final class TablePages implements AutoCloseable {
 
     /** One row, with the texts that are pointers already chosen. Page ids are filled before the heap page is written. */
     private static final class StoredRow {
+        private final List<Column> schema;
         private final Row row;
         private final boolean[] overflow;
         private final byte[][] text;
         private final long[] firstPage;
         private final int encodedSize;
 
-        private StoredRow(Row row, boolean[] overflow, byte[][] text, int encodedSize) {
+        private StoredRow(List<Column> schema, Row row, boolean[] overflow, byte[][] text, int encodedSize) {
+            this.schema = schema;
             this.row = row;
             this.overflow = overflow;
             this.text = text;

@@ -57,7 +57,7 @@ class BufferedDatabaseTest {
                             new Column("d", ColumnType.DOUBLE)),
                     List.of(new Row(List.of(text, 42L, 3.5)),
                             new Row(List.of("", NullValue.INSTANCE, Double.NaN)),
-                            new Row(List.of("short", 7, -0.0))));
+                            new Row(List.of("short", 7L, -0.0))));
             db.addTable("data", expected);
             assertEquals(expected, run(db, "SELECT * FROM data"));
             assertEquals(expected, db.table("data"));
