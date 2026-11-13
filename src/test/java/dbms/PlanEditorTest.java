@@ -84,6 +84,41 @@ class PlanEditorTest {
         assertFalse(choice(editor.moves(above, above, db), "Push filter into right join input").available());
     }
 
+    @Test void aFilterOnTheNullSuppliedSideStaysAboveTheOuterJoin() {
+        Database db = seeded();
+        Plan leftJoin = plan(db, "SELECT * FROM a LEFT JOIN b ON a.id = b.id WHERE b.tag = 'x'");
+        FilterPlan above = filterOver(leftJoin, join(leftJoin));
+        assertFalse(choice(editor.moves(leftJoin, above, db), "Push filter into right join input").available());
+        assertThrows(IllegalArgumentException.class,
+                () -> editor.apply(leftJoin, above, "Push filter into right join input", db));
+        JoinPlan join = join(leftJoin);
+        JoinPlan pushed = new JoinPlan(join.left(), new FilterPlan(join.right(), above.predicate()),
+                join.condition(), join.type(), join.method(), join.readLeftFirst(), List.of());
+        assertTrue(evaluate(leftJoin, db).rows().size() < evaluate(pushed, db).rows().size());
+
+        Plan rightJoin = plan(db, "SELECT * FROM a RIGHT JOIN b ON a.id = b.id WHERE a.tag = 'a'");
+        assertFalse(choice(editor.moves(rightJoin, filterOver(rightJoin, join(rightJoin)), db),
+                "Push filter into left join input").available());
+
+        Plan fullJoin = plan(db, "SELECT * FROM a FULL JOIN b ON a.id = b.id WHERE b.tag = 'x'");
+        FilterPlan fullFilter = filterOver(fullJoin, join(fullJoin));
+        assertFalse(choice(editor.moves(fullJoin, fullFilter, db), "Push filter into right join input").available());
+        assertFalse(choice(editor.moves(fullJoin, fullFilter, db), "Push filter into left join input").available());
+
+        Plan preserved = plan(db, "SELECT * FROM a LEFT JOIN b ON a.id = b.id WHERE a.tag = 'a'");
+        assertTrue(choice(editor.moves(preserved, (FilterPlan) join(preserved).left(), db),
+                "Move filter above join").available());
+    }
+
+    /** The filter sitting directly above this join, under any projection. */
+    private static FilterPlan filterOver(Plan root, JoinPlan join) {
+        Plan cursor = root;
+        while (cursor instanceof ProjectPlan project) cursor = project.input();
+        FilterPlan filter = (FilterPlan) cursor;
+        assertSame(join, filter.input());
+        return filter;
+    }
+
     @Test void pushingCombinesExistingFiltersAndPreservesIndexedJoinResiduals() {
         Database db = seeded();
         JoinPlan base = join(plan(db, "SELECT * FROM a JOIN b ON a.id = b.id WHERE b.id >= 1"));

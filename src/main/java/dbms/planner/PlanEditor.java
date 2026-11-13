@@ -106,6 +106,12 @@ public final class PlanEditor {
                     if (!belongsTo(filter.predicate(), join, left, database)) {
                         throw new IllegalArgumentException("The filter references columns outside this input.");
                     }
+                    // The null-supplied side is padded after the join. A filter pushed there
+                    // never sees those NULL rows, so a WHERE that should drop them keeps them.
+                    if (left ? join.type().preservesRight() : join.type().preservesLeft()) {
+                        throw new IllegalArgumentException(
+                                "A filter on this side of an outer join has to stay above the join.");
+                    }
                     Plan input = left ? join.left() : join.right();
                     Plan pushed = input instanceof FilterPlan existing
                             ? new FilterPlan(existing.input(), new BooleanExpressionAst(existing.predicate(),
