@@ -146,7 +146,7 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 
 **Storage and buffer pool**
 
-- `FilePageStore` allocates zero-filled 4 KB pages and reads and writes them by page number in one file
+- `FilePageStore` allocates 4 KB pages and reads and writes them by page number in one file. Each page starts with a header and a checksum of the payload, which is the page minus that header. A mismatch is rejected
 - Page files can be reopened. An incomplete page file is rejected
 - `BufferPool` caches a configurable number of pages from one `PageStore`, evicting the least recently used unpinned page
 - `fetchPage` returns an `AutoCloseable` handle. Close it to unpin the page
@@ -179,7 +179,10 @@ try (var store = new FilePageStore(Path.of("pages.db"));
      var pool = new BufferPool(store, 16)) {
     long id = store.allocatePage();
     try (var page = pool.fetchPage(id)) {
-        page.write().putInt(0, 42);
+        var buffer = page.write();
+        buffer.position(PageHeader.SIZE);
+        buffer.putInt(42);
+        PageHeader.stamp(buffer.array());
     }
     pool.flushAll();
 }

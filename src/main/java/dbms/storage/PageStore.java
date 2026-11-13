@@ -6,13 +6,13 @@ import java.io.IOException;
 public interface PageStore extends AutoCloseable {
     int PAGE_SIZE = 4096;
 
-    /** Appends a zero-filled page and returns its number. */
+    /** Appends a page with a zero payload and a matching header, and returns its number. */
     long allocatePage() throws IOException;
 
-    /** Returns a fresh array containing exactly one existing page. */
+    /** Returns a fresh array containing exactly one existing page. A header mismatch is an error. */
     byte[] readPage(long pageNumber) throws IOException;
 
-    /** Replaces one existing page with exactly PAGE_SIZE bytes. */
+    /** Replaces one existing page. The array is PAGE_SIZE bytes and its header must match the payload. */
     void writePage(long pageNumber, byte[] data) throws IOException;
 
     /** Forces completed writes to storage. This is not a transaction commit. */

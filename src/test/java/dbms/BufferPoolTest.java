@@ -2,6 +2,7 @@ package dbms;
 
 import dbms.storage.BufferPool;
 import dbms.storage.FilePageStore;
+import dbms.storage.PageHeader;
 import dbms.storage.PageStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -203,12 +204,54 @@ class BufferPoolTest {
         try (var store = new FilePageStore(path); var pool = new BufferPool(store, 1)) {
             long first = store.allocatePage();
             long second = store.allocatePage();
-            try (var page = pool.fetchPage(first)) { page.write().putInt(0, 123); }
-            try (var page = pool.fetchPage(second)) { page.write().putInt(0, 456); }
+            try (var page = pool.fetchPage(first)) { putPayload(page, 123); }
+            try (var page = pool.fetchPage(second)) { putPayload(page, 456); }
         }
         try (var store = new FilePageStore(path); var pool = new BufferPool(store, 1)) {
-            try (var page = pool.fetchPage(0)) { assertEquals(123, page.read().getInt(0)); }
-            try (var page = pool.fetchPage(1)) { assertEquals(456, page.read().getInt(0)); }
+            try (var page = pool.fetchPage(0)) { assertEquals(123, payload(page)); }
+            try (var page = pool.fetchPage(1)) { assertEquals(456, payload(page)); }
+        }
+    }
+
+    /** Stores an int in the payload and stamps the same header the store checks. */
+    private static void putPayload(BufferPool.PageHandle page, int value) {
+        var buffer = page.write();
+        buffer.position(PageHeader.SIZE);
+        buffer.putInt(value);
+        PageHeader.stamp(buffer.array());
+    }
+
+    /** The int stored by {@link #putPayload}. */
+    private static int payload(BufferPool.PageHandle page) {
+        var buffer = page.read();
+        buffer.position(PageHeader.SIZE);
+        return buffer.getInt();
+    }
+
+    @Test void failedFlushKeepsDirtyPageAvailableForRetry() throws IOException {
+        var store = new MemoryStore();
+        store.allocatePage();
+
+        try (var pool = new BufferPool(store, 1)) {
+            try (var page = pool.fetchPage(0)) {
+                page.write().putInt(0, 1234);
+            }
+
+            store.failWrite = true;
+            assertThrows(IOException.class, pool::flushAll);
+
+            try (var page = pool.fetchPage(0)) {
+                assertEquals(1234, page.read().getInt(0));
+            }
+
+            assertEquals(0, store.writes);
+
+            store.failWrite = false;
+            pool.flushAll();
+
+            assertEquals(1234,
+                    java.nio.ByteBuffer.wrap(store.pages.get(0)).getInt(0));
+            assertEquals(1, store.writes);
         }
     }
 }

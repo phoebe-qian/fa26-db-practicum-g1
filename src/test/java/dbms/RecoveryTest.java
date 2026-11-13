@@ -438,6 +438,29 @@ class RecoveryTest {
         assertEquals(List.of(row("Ada", 30L), row("Lin", 20L)), recovered(log).table("data").rows());
     }
 
+    /** A damaged log is printed as Error and the terminal returns, leaving the file unchanged. */
+    @Test void damagedLogPrintsErrorAndReturns(@TempDir Path dir) throws IOException {
+        Path log = dir.resolve("db.log");
+        people(log);
+        byte[] bytes = Files.readAllBytes(log);
+        Arrays.fill(bytes, 8, 12, (byte) 0xFF);
+        Files.write(log, bytes);
+
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        PrintStream realErr = System.err;
+        System.setErr(new PrintStream(err));
+        try {
+            runTerminal("SELECT * FROM data\n", "--recovery-log", log.toString());
+        } finally {
+            System.setErr(realErr);
+        }
+
+        String message = err.toString(StandardCharsets.UTF_8);
+        assertTrue(message.startsWith("Error: "));
+        assertTrue(message.contains(log + " is damaged at byte 8"));
+        assertArrayEquals(bytes, Files.readAllBytes(log));
+    }
+
     /** The window refuses a recovery log and a missing path is a usage error, both before any log is created. */
     @Test void terminalFlagRejectsWindowAndMissingPath(@TempDir Path dir) {
         Path log = dir.resolve("db.log");
@@ -446,6 +469,32 @@ class RecoveryTest {
         assertThrows(IllegalArgumentException.class, () -> Main.main(new String[] {"--recovery-log"}));
 
         assertFalse(Files.exists(log));
+    }
+
+    /** A partial final frame header is ignored, and the next durable change replaces that tail. */
+    @Test void partialFrameHeaderIsIgnoredAndOverwritten(@TempDir Path dir) throws IOException {
+        Path log = dir.resolve("db.log");
+        Database database = people(log);
+
+        int goodLength = (int) Files.size(log);
+
+        run(database, "INSERT INTO people VALUES ('Lin', 20)");
+
+        byte[] bytes = Files.readAllBytes(log);
+        Files.write(log, Arrays.copyOf(bytes, goodLength + 5));
+
+        Database after = recovered(log);
+        assertEquals(List.of(row("Ada", 30L)), rows(after));
+
+        after.addTable("pets", new Table(
+                List.of(new Column("name", ColumnType.TEXT)),
+                List.of(row("Rex"))
+        ));
+
+        Database reopened = recovered(log);
+
+        assertEquals(List.of(row("Ada", 30L)), rows(reopened));
+        assertEquals(List.of(row("Rex")), reopened.table("pets").rows());
     }
 
     /** Runs the terminal program in this JVM with this typed input, discarding what it prints. */

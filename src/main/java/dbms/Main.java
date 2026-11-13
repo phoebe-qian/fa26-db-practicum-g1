@@ -43,7 +43,12 @@ public final class Main {
 
     private static void runTerminal(Database database, Path csvPath, Path recoveryLog) throws IOException {
         if (recoveryLog != null) {
-            database.recover(recoveryLog);
+            try {
+                database.recover(recoveryLog);
+            } catch (IOException failure) {
+                System.err.println("Error: " + failure.getMessage());
+                return;
+            }
             System.out.println("Recovered tables " + database.tableNames() + " from " + recoveryLog + ".");
         }
         // A recovered 'data' table is newer than the CSV it first came from.
