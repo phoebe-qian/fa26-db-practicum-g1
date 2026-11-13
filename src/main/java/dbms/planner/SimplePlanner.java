@@ -81,7 +81,7 @@ public final class SimplePlanner implements Planner {
         Plan plan = new ScanPlan(select.tableName());
         if (select.join().isPresent()) {
             JoinAst join = select.join().get();
-            plan = new JoinPlan(plan, new ScanPlan(join.tableName()), join.condition());
+            plan = new JoinPlan(plan, new ScanPlan(join.tableName()), join.condition(), join.joinType());
         }
 
         if (select.where().isPresent()) {

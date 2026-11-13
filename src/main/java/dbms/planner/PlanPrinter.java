@@ -13,6 +13,7 @@ import dbms.parser.ast.ExpressionAst;
 import dbms.parser.ast.IsNullAst;
 import dbms.parser.ast.LiteralAst;
 import dbms.parser.ast.NotExpressionAst;
+import dbms.parser.ast.JoinType;
 import dbms.planner.plan.DistinctPlan;
 import dbms.planner.plan.FilterPlan;
 import dbms.planner.plan.GroupByPlan;
@@ -110,25 +111,36 @@ public final class PlanPrinter {
             steps.addAll(sideSteps(second, 1, costs, database));
             steps.add(charge("Build hash table on " + key(join.condition(), firstName),
                     CostBasedPlanner.perRowCost() * costs.cardinality(first, database), 1));
-            steps.add(charge("Probe hash table with " + key(join.condition(), secondName),
+            steps.add(charge("Probe hash table with " + key(join.condition(), secondName) + keeps(join.type()),
                     CostBasedPlanner.perRowCost() * costs.cardinality(second, database), 1));
         } else if (label.startsWith("Index nested loop")) {
             steps.addAll(sideSteps(first, 1, costs, database));
             double times = costs.cardinality(first, database);
             steps.add(charge("Look up " + key(join.condition(), firstName) + " in "
-                    + indexName(secondName, join.condition(), database),
-                    probeCost(second, secondName, join.condition(), database, costs), times));
+                + indexName(secondName, join.condition(), database) + keeps(join.type()),
+                probeCost(second, secondName, join.condition(), database, costs), times));
             if (second instanceof FilterPlan filter) {
                 steps.add(charge("Filter " + expression(filter.predicate()),
                         matches(second, secondName, join.condition(), database, costs) * CostBasedPlanner.perRowCost(),
                         times));
             }
+            boolean innerIsLeft = secondName.equalsIgnoreCase(tableName(join.left()));
+            boolean innerPreserved = innerIsLeft ? join.type().preservesLeft() : join.type().preservesRight();
+            if (innerPreserved) {
+                steps.add(charge("Emit unmatched " + secondName + " rows",
+                        CostBasedPlanner.perRowCost() * database.table(secondName).rows().size(), 1));
+            }
         } else {
             steps.addAll(sideSteps(first, 1, costs, database));
             steps.addAll(sideSteps(second, costs.cardinality(first, database), costs, database));
-            steps.add(charge("Match " + expression(join.condition()), 0, 1));
+            steps.add(charge("Match " + expression(join.condition()) + keeps(join.type()), 0, 1));
         }
         return steps;
+    }
+
+    /** Returns a string indicating which rows are kept by the join. */
+    private static String keeps(JoinType type) {
+        return type == JoinType.INNER ? "" : " (" + type + " join keeps unmatched rows)";
     }
 
     /** Written order. An indexed key is read in index order. The other key is sorted. */
@@ -137,23 +149,27 @@ public final class PlanPrinter {
         List<String> steps = new ArrayList<>();
         steps.addAll(mergeSide(join.left(), join.condition(), costs, database));
         steps.addAll(mergeSide(join.right(), join.condition(), costs, database));
-        steps.add(charge("Merge " + expression(join.condition()),
+        steps.add(charge("Merge " + expression(join.condition()) + keeps(join.type()),
                 CostBasedPlanner.perRowCost() * (costs.cardinality(join.left(), database)
                         + costs.cardinality(join.right(), database)), 1));
         return steps;
     }
 
-    private static List<String> mergeSide(Plan side, ExpressionAst condition, CostBasedPlanner costs, Database database) {
+    private static List<String> mergeSide(Plan side, ExpressionAst condition,
+                                          CostBasedPlanner costs, Database database) {
         List<String> steps = new ArrayList<>(sideSteps(side, 1, costs, database));
         String tableName = tableName(side);
         String column = columnForTable(condition, tableName);
         String key = column == null ? tableName : tableName + "." + column;
+
         if (column != null && database.index(tableName, column).isPresent()) {
             String index = database.indexName(tableName, column).orElse(key);
             int bracket = steps.get(0).lastIndexOf(" [");
-            steps.set(0, "Read " + key + " in " + index + " order" + steps.get(0).substring(bracket));
+            steps.set(0, "Read " + key + " in " + index + " order"
+                    + steps.get(0).substring(bracket));
         } else {
-            steps.add(charge("Sort " + key, CostBasedPlanner.sortCost(costs.cardinality(side, database)), 1));
+            steps.add(charge("Sort " + key,
+                    CostBasedPlanner.sortCost(costs.cardinality(side, database)), 1));
         }
         return steps;
     }
@@ -256,7 +272,8 @@ public final class PlanPrinter {
             write(first, lines, database, price);
             if (join.method() == JoinMethod.INDEX_NESTED_LOOP) writeProbe(second, join.condition(), lines);
             else write(second, lines, database, price);
-            lines.add("Join: " + expression(join.condition()));
+               lines.add((join.type() == JoinType.INNER ? "Join" : "Join (" + join.type() + ")")
+           + ": " + expression(join.condition()));
             for (JoinCandidate candidate : join.candidates()) {
                 lines.add(candidate.label() + ": est cost " + formatCost(candidate.cost()) + " rows"
                         + (candidate.chosen() ? " (chosen)" : ""));

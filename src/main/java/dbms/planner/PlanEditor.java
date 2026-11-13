@@ -409,7 +409,7 @@ public final class PlanEditor {
     private static String name(Plan plan) { return plan.getClass().getSimpleName().replaceFirst("Plan$", ""); }
 
     private static JoinPlan join(JoinPlan p, Plan left, Plan right) {
-        return new JoinPlan(left, right, p.condition(), p.method(), p.readLeftFirst(), List.of());
+        return new JoinPlan(left, right, p.condition(), p.type(), p.method(), p.readLeftFirst(), List.of());
     }
 
     public static List<Plan> children(Plan plan) {

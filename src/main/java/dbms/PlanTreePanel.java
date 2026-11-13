@@ -1,6 +1,7 @@
 package dbms;
 
 import dbms.planner.plan.*;
+import dbms.parser.ast.JoinType;
 import dbms.planner.PlanEditor;
 import dbms.data.Database;
 
@@ -281,12 +282,20 @@ final class PlanTreePanel extends JPanel {
     static String label(Plan plan) {
         if (plan instanceof ScanPlan scan) return scan.tableName();
         if (plan instanceof IndexScanPlan scan) return scan.tableName();
-        if (plan instanceof JoinPlan join) return switch (join.method()) {
-            case HASH -> "Hash join";
-            case NESTED_LOOP -> "Nested loop";
-            case INDEX_NESTED_LOOP -> "Index nested loop";
-            case MERGE -> "Merge join";
-        };
+
+        if (plan instanceof JoinPlan join) {
+            String method = switch (join.method()) {
+                case HASH -> "Hash join";
+                case NESTED_LOOP -> "Nested loop";
+                case INDEX_NESTED_LOOP -> "Index nested loop";
+                case MERGE -> "Merge join";
+         };
+
+         return join.type() == JoinType.INNER
+                 ? method
+                 : method + " (" + join.type() + ")";
+        }
+
         return plan.getClass().getSimpleName().replaceFirst("Plan$", "");
     }
 
@@ -295,9 +304,12 @@ final class PlanTreePanel extends JPanel {
     private static String describe(Plan plan) {
         String detail;
         if (plan instanceof ScanPlan p) detail = "Table: " + p.tableName();
-        else if (plan instanceof JoinPlan p) detail = "Condition: " + p.condition()
-                + "\nImplementation: " + p.method() + "\nFirst input: " + (p.readLeftFirst() ? "left" : "right");
-        else if (plan instanceof IndexScanPlan p) detail = "Table: " + p.tableName() + "\nIndex column: " + p.column()
+        else if (plan instanceof JoinPlan p) detail = "Type: " + p.type()
+                + "\nCondition: " + p.condition()
+                + "\nImplementation: " + p.method()
+                + "\nFirst input: " + (p.readLeftFirst() ? "left" : "right");
+        else if (plan instanceof IndexScanPlan p) detail = "Table: " + p.tableName()
+                + "\nIndex column: " + p.column()
                 + "\nLower bound: " + p.low() + " (inclusive: " + p.lowInclusive() + ")"
                 + "\nUpper bound: " + p.high() + " (inclusive: " + p.highInclusive() + ")";
         else if (plan instanceof FilterPlan p) detail = "Predicate: " + p.predicate();

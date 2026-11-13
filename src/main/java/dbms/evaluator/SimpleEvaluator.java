@@ -5,6 +5,7 @@ import dbms.parser.ast.AssignmentAst;
 import dbms.parser.ast.BinaryExpressionAst;
 import dbms.parser.ast.ColumnAst;
 import dbms.parser.ast.ExpressionAst;
+import dbms.parser.ast.JoinType;
 import dbms.planner.PlanPrinter;
 import dbms.planner.plan.*;
 import dbms.parser.ast.OrderByAst;
@@ -166,18 +167,22 @@ public final class SimpleEvaluator implements Evaluator {
         return new Table(input.schema(), keep(plan.predicate(), input));
     }
 
-    /** WHERE keeps a row only when the predicate is TRUE; "unknown" (NULL) drops it. */
     private List<Row> keep(ExpressionAst predicate, Table input) {
         List<Row> rows = new ArrayList<>();
         for (Row row : input.rows()) {
-            Object value = expressions.evaluate(predicate, row, input);
-            if (NullValue.isNull(value)) continue;
-            if (!(value instanceof Boolean result)) {
-                throw new IllegalArgumentException("WHERE expression must evaluate to boolean");
-            }
-            if (result) rows.add(row);
+            if (passes(predicate, row, input)) rows.add(row);
         }
         return rows;
+    }
+
+    /** TRUE keeps the row; "unknown" (NULL) and FALSE drop it. */
+    private boolean passes(ExpressionAst predicate, Row row, Table input) {
+        Object value = expressions.evaluate(predicate, row, input);
+        if (NullValue.isNull(value)) return false;
+        if (!(value instanceof Boolean result)) {
+            throw new IllegalArgumentException("WHERE expression must evaluate to boolean");
+        }
+        return result;
     }
 
     private Table groupBy(GroupByPlan plan, Database database) {
@@ -404,14 +409,37 @@ public final class SimpleEvaluator implements Evaluator {
         resolve(plan.condition(), shape);
         Table outer = plan.readLeftFirst() ? left : right;
         Table inner = plan.readLeftFirst() ? right : left;
+        boolean keepOuter = preserves(plan.type(), plan.readLeftFirst());
+        boolean keepInner = preserves(plan.type(), !plan.readLeftFirst());
+        boolean[] innerMatched = new boolean[inner.rows().size()];
         List<Row> rows = new ArrayList<>();
         for (Row outerRow : outer.rows()) {
-            for (Row innerRow : inner.rows()) {
-                Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
-                if (matched(plan.condition(), combined, shape)) rows.add(combined);
+            boolean outerMatched = false;
+            for (int i = 0; i < inner.rows().size(); i++) {
+                Row combined = written(plan.readLeftFirst(), outerRow, inner.rows().get(i));
+                if (matched(plan.condition(), combined, shape)) {
+                    rows.add(combined);
+                    outerMatched = true;
+                    innerMatched[i] = true;
+                }
+            }
+            if (keepOuter && !outerMatched) rows.add(written(plan.readLeftFirst(), outerRow, nulls(inner)));
+        }
+        if (keepInner) {
+            for (int i = 0; i < innerMatched.length; i++) {
+                if (!innerMatched[i]) rows.add(written(plan.readLeftFirst(), nulls(outer), inner.rows().get(i)));
             }
         }
         return new Table(shape.schema(), rows);
+    }
+
+    /** True when the written left (or right) input keeps its unmatched rows. */
+    private static boolean preserves(JoinType type, boolean leftSide) {
+        return leftSide ? type.preservesLeft() : type.preservesRight();
+    }
+
+    private static Row nulls(Table table) {
+        return new Row(Collections.nCopies(table.schema().size(), NullValue.INSTANCE));
     }
 
     private Table hashJoin(JoinPlan plan, Database database) {
@@ -421,21 +449,36 @@ public final class SimpleEvaluator implements Evaluator {
         resolve(plan.condition(), shape);
         Table build = plan.readLeftFirst() ? left : right;
         Table probe = plan.readLeftFirst() ? right : left;
+        boolean keepBuild = preserves(plan.type(), plan.readLeftFirst());
+        boolean keepProbe = preserves(plan.type(), !plan.readLeftFirst());
         int buildKey = keyColumn(build, plan.condition());
         int probeKey = keyColumn(probe, plan.condition());
-        Map<JoinKey, List<Row>> buckets = new LinkedHashMap<>();
-        for (Row row : build.rows()) {
-            Object key = row.valueAt(buildKey);
+        Map<JoinKey, List<Integer>> buckets = new LinkedHashMap<>();
+        for (int i = 0; i < build.rows().size(); i++) {
+            Object key = build.rows().get(i).valueAt(buildKey);
             if (NullValue.isNull(key)) continue; // NULL never shares a bucket
-            buckets.computeIfAbsent(new JoinKey(key), ignored -> new ArrayList<>()).add(row);
+            buckets.computeIfAbsent(new JoinKey(key), ignored -> new ArrayList<>()).add(i);
         }
+        boolean[] buildMatched = new boolean[build.rows().size()];
         List<Row> rows = new ArrayList<>();
         for (Row row : probe.rows()) {
+            boolean probeMatched = false;
             Object key = row.valueAt(probeKey);
-            if (NullValue.isNull(key)) continue;
-            for (Row match : buckets.getOrDefault(new JoinKey(key), List.of())) {
-                Row combined = written(plan.readLeftFirst(), match, row);
-                if (matched(plan.condition(), combined, shape)) rows.add(combined);
+            if (!NullValue.isNull(key)) {
+                for (int i : buckets.getOrDefault(new JoinKey(key), List.of())) {
+                    Row combined = written(plan.readLeftFirst(), build.rows().get(i), row);
+                    if (matched(plan.condition(), combined, shape)) {
+                        rows.add(combined);
+                        probeMatched = true;
+                        buildMatched[i] = true;
+                    }
+                }
+            }
+            if (keepProbe && !probeMatched) rows.add(written(plan.readLeftFirst(), nulls(build), row));
+        }
+        if (keepBuild) {
+            for (int i = 0; i < buildMatched.length; i++) {
+                if (!buildMatched[i]) rows.add(written(plan.readLeftFirst(), build.rows().get(i), nulls(probe)));
             }
         }
         return new Table(shape.schema(), rows);
@@ -444,62 +487,168 @@ public final class SimpleEvaluator implements Evaluator {
     private Table mergeJoin(JoinPlan plan, Database database) {
         String leftName = scannedTable(plan.left());
         String rightName = scannedTable(plan.right());
+
         Table leftRaw = database.table(leftName);
         Table rightRaw = database.table(rightName);
+
         Table left = new Table(qualifiedNames(leftRaw, leftName),
                 mergeInput(plan.left(), leftName, leftRaw, rightRaw, plan.condition(), database));
         Table right = new Table(qualifiedNames(rightRaw, rightName),
                 mergeInput(plan.right(), rightName, rightRaw, leftRaw, plan.condition(), database));
+
         Table shape = joinedShape(left.schema(), right.schema());
         resolve(plan.condition(), shape);
+
         int leftKey = keyColumn(left, plan.condition());
         int rightKey = keyColumn(right, plan.condition());
+
+        boolean keepLeft = plan.type().preservesLeft();
+        boolean keepRight = plan.type().preservesRight();
+
         List<Row> rows = new ArrayList<>();
-        int i = 0;
-        int j = 0;
         List<Row> leftRows = left.rows();
         List<Row> rightRows = right.rows();
+
+        int i = 0;
+        int j = 0;
+
         while (i < leftRows.size() && j < rightRows.size()) {
             Object leftValue = leftRows.get(i).valueAt(leftKey);
             Object rightValue = rightRows.get(j).valueAt(rightKey);
-            if (NullValue.isNull(leftValue) || NullValue.isNull(rightValue)) break;
+
+            // NULL never matches. Since NULLs sort last, preserve these rows
+            // and all remaining rows on that side.
+            if (NullValue.isNull(leftValue)) {
+                if (keepLeft) {
+                    rows.add(written(true, leftRows.get(i), nulls(right)));
+                }
+                i++;
+                continue;
+            }
+
+            if (NullValue.isNull(rightValue)) {
+                if (keepRight) {
+                    rows.add(written(true, nulls(left), rightRows.get(j)));
+                }
+                j++;
+                continue;
+            }
+
             int compared = Values.compare(leftValue, rightValue);
+
             if (compared < 0) {
+                // This left key has no matching right key.
+                if (keepLeft) {
+                    rows.add(written(true, leftRows.get(i), nulls(right)));
+                }
                 i++;
             } else if (compared > 0) {
+                // This right key has no matching left key.
+                if (keepRight) {
+                    rows.add(written(true, nulls(left), rightRows.get(j)));
+                }
                 j++;
             } else {
+                // Equal keys: process the entire duplicate-key groups.
                 int leftEnd = runEnd(leftRows, leftKey, i);
                 int rightEnd = runEnd(rightRows, rightKey, j);
+
+                boolean[] leftMatched = new boolean[leftEnd - i];
+                boolean[] rightMatched = new boolean[rightEnd - j];
+
                 for (int leftAt = i; leftAt < leftEnd; leftAt++) {
                     for (int rightAt = j; rightAt < rightEnd; rightAt++) {
                         Row combined = written(true, leftRows.get(leftAt), rightRows.get(rightAt));
-                        if (matched(plan.condition(), combined, shape)) rows.add(combined);
+
+                        if (matched(plan.condition(), combined, shape)) {
+                            rows.add(combined);
+                            leftMatched[leftAt - i] = true;
+                            rightMatched[rightAt - j] = true;
+                        }
                     }
                 }
+
+                // Preserve any rows in the matching-key groups that did not
+                // actually satisfy the complete join condition.
+                if (keepLeft) {
+                    for (int leftAt = i; leftAt < leftEnd; leftAt++) {
+                        if (!leftMatched[leftAt - i]) {
+                            rows.add(written(true, leftRows.get(leftAt), nulls(right)));
+                        }
+                    }
+                }
+
+                if (keepRight) {
+                    for (int rightAt = j; rightAt < rightEnd; rightAt++) {
+                        if (!rightMatched[rightAt - j]) {
+                            rows.add(written(true, nulls(left), rightRows.get(rightAt)));
+                        }
+                    }
+                }
+
                 i = leftEnd;
                 j = rightEnd;
             }
         }
+
+        // Remaining left rows have no possible matches.
+        if (keepLeft) {
+            while (i < leftRows.size()) {
+                rows.add(written(true, leftRows.get(i), nulls(right)));
+                i++;
+            }
+        }
+
+        // Remaining right rows have no possible matches.
+        if (keepRight) {
+            while (j < rightRows.size()) {
+                rows.add(written(true, nulls(left), rightRows.get(j)));
+                j++;
+            }
+        }
+
         return new Table(shape.schema(), rows);
     }
 
     /** Rows of one side in join-key order. An index supplies that order. Null keys sort last. */
-    private List<Row> mergeInput(Plan side, String tableName, Table raw, Table other, ExpressionAst condition,
-                                 Database database) {
+    private List<Row> mergeInput(Plan side, String tableName, Table raw, Table other,
+                             ExpressionAst condition, Database database) {
         String column = columnFor(tableName, raw, other, condition).name();
         List<Row> rows = new ArrayList<>();
+
         if (database.index(tableName, column).isPresent()) {
+            boolean[] included = new boolean[raw.rows().size()];
+
             for (int position : database.index(tableName, column).orElseThrow().positionsInKeyOrder()) {
                 rows.add(raw.rows().get(position));
+                included[position] = true;
+            }
+
+            // Some indexes omit NULL keys. Add any rows not returned by the index.
+            // Nulls sort last, so they stay at the end. A non-null row is out of key order.
+            int key = raw.columnIndex(column);
+            boolean appendedNonNull = false;
+            for (int i = 0; i < included.length; i++) {
+                if (!included[i]) {
+                    Row missing = raw.rows().get(i);
+                    rows.add(missing);
+                    if (!NullValue.isNull(missing.valueAt(key))) appendedNonNull = true;
+                }
+            }
+            if (appendedNonNull) {
+                rows.sort((left, right) -> compareKeys(left.valueAt(key), right.valueAt(key)));
             }
         } else {
             rows.addAll(raw.rows());
             int key = raw.columnIndex(column);
             rows.sort((left, right) -> compareKeys(left.valueAt(key), right.valueAt(key)));
         }
+
         Table ordered = new Table(raw.schema(), rows);
-        if (side instanceof FilterPlan filter) ordered = new Table(ordered.schema(), keep(filter.predicate(), ordered));
+        if (side instanceof FilterPlan filter) {
+            ordered = new Table(ordered.schema(), keep(filter.predicate(), ordered));
+        }
+
         return ordered.qualifiedBy(tableName).rows();
     }
 
@@ -537,16 +686,32 @@ public final class SimpleEvaluator implements Evaluator {
         Table shape = joinedShape(leftSchema, rightSchema);
         resolve(plan.condition(), shape);
         ExpressionAst residual = innerPlan instanceof FilterPlan filter ? filter.predicate() : null;
+        boolean keepOuter = preserves(plan.type(), plan.readLeftFirst());
+        boolean keepInner = preserves(plan.type(), !plan.readLeftFirst());
+        boolean[] innerMatched = new boolean[innerRaw.rows().size()];
         List<Row> rows = new ArrayList<>();
         for (Row outerRow : outer.rows()) {
+            boolean outerMatched = false;
             Object key = outerRow.valueAt(outerKey);
-            if (NullValue.isNull(key)) continue;
-            List<Row> found = index.range(key, true, key, true).stream().map(innerRaw.rows()::get).toList();
-            Table batch = new Table(innerRaw.schema(), found);
-            if (residual != null) batch = new Table(batch.schema(), keep(residual, batch));
-            for (Row innerRow : batch.qualifiedBy(innerName).rows()) {
-                Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
-                if (matched(plan.condition(), combined, shape)) rows.add(combined);
+            if (!NullValue.isNull(key)) {
+                for (int position : index.range(key, true, key, true)) {
+                    Row innerRow = innerRaw.rows().get(position);
+                    if (residual != null && !passes(residual, innerRow, innerRaw)) continue;
+                    Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
+                    if (matched(plan.condition(), combined, shape)) {
+                        rows.add(combined);
+                        outerMatched = true;
+                        innerMatched[position] = true;
+                    }
+                }
+            }
+            if (keepOuter && !outerMatched) rows.add(written(plan.readLeftFirst(), outerRow, nulls(innerRaw)));
+        }
+        if (keepInner) {
+            for (int i = 0; i < innerMatched.length; i++) {
+                Row innerRow = innerRaw.rows().get(i);
+                if (innerMatched[i] || (residual != null && !passes(residual, innerRow, innerRaw))) continue;
+                rows.add(written(plan.readLeftFirst(), nulls(outer), innerRow));
             }
         }
         return new Table(shape.schema(), rows);

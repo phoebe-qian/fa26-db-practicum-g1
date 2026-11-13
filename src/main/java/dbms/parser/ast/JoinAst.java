@@ -1,3 +1,3 @@
 package dbms.parser.ast;
 
-public record JoinAst(String tableName, ExpressionAst condition) { }
+public record JoinAst(String tableName, ExpressionAst condition, JoinType joinType) { }

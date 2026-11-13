@@ -2,6 +2,7 @@ package dbms;
 
 import dbms.parser.JSqlParserAdapter;
 import dbms.parser.ast.LiteralAst;
+import dbms.parser.ast.JoinType;
 import dbms.planner.SimplePlanner;
 import dbms.data.*;
 import dbms.evaluator.SimpleEvaluator;
@@ -53,13 +54,19 @@ class PlanTreePanelTest {
         SwingUtilities.invokeAndWait(() -> {
             PlanTreePanel panel = new PlanTreePanel();
             panel.setPlan(new JoinPlan(new JoinPlan(new ScanPlan("a"), new ScanPlan("b"),
-                    new LiteralAst(true)), new ScanPlan("c"), new LiteralAst(false)));
+                new LiteralAst(true), JoinType.INNER), new ScanPlan("c"), new LiteralAst(false), JoinType.INNER));
             JPanel canvas = canvas(panel);
             BufferedImage image = render(canvas);
             // Root spans three leaves; left subtree spans a and b, right input is c.
             assertEquals("a", PlanTreePanel.label(new ScanPlan("a")));
             assertEquals("b", PlanTreePanel.label(new ScanPlan("b")));
             assertEquals("c", PlanTreePanel.label(new ScanPlan("c")));
+            assertEquals("Nested loop (LEFT)", PlanTreePanel.label(new JoinPlan(
+                    new ScanPlan("a"), new ScanPlan("b"), new LiteralAst(true), JoinType.LEFT)));
+            assertEquals("Nested loop (RIGHT)", PlanTreePanel.label(new JoinPlan(
+                    new ScanPlan("a"), new ScanPlan("b"), new LiteralAst(true), JoinType.RIGHT)));
+            assertEquals("Nested loop (FULL)", PlanTreePanel.label(new JoinPlan(
+                    new ScanPlan("a"), new ScanPlan("b"), new LiteralAst(true), JoinType.FULL)));
             assertEquals(Color.GRAY.getRGB(), image.getRGB(275, 85));
             assertEquals(Color.GRAY.getRGB(), image.getRGB(190, 105));
             assertEquals(Color.GRAY.getRGB(), image.getRGB(445, 105));
@@ -212,7 +219,7 @@ class PlanTreePanelTest {
                     "SELECT * FROM a JOIN b ON a.id = b.id"), db)).input();
             FilterPlan filter = new FilterPlan(join.left(), new BinaryExpressionAst(new ColumnAst("id"),
                     BinaryOperator.GREATER_THAN, new LiteralAst(1L)));
-            JoinPlan original = new JoinPlan(filter, join.right(), join.condition());
+            JoinPlan original = new JoinPlan(filter, join.right(), join.condition(), join.type());
             AtomicReference<Plan> executed = new AtomicReference<>();
             PlanTreePanel panel = new PlanTreePanel();
             panel.configure(db, executed::set);

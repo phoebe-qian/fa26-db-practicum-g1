@@ -14,6 +14,7 @@ import dbms.parser.ast.ColumnAst;
 import dbms.parser.ast.ExplainAst;
 import dbms.parser.ast.ExpressionAst;
 import dbms.parser.ast.IsNullAst;
+import dbms.parser.ast.JoinType;
 import dbms.parser.ast.LiteralAst;
 import dbms.parser.ast.NotExpressionAst;
 import dbms.parser.ast.SelectAst;
@@ -197,29 +198,35 @@ public final class CostBasedPlanner implements Planner {
         List<ExpressionAst> leftClauses = new ArrayList<>();
         List<ExpressionAst> rightClauses = new ArrayList<>();
         List<ExpressionAst> above = new ArrayList<>();
+
+        JoinType type = select.join().orElseThrow().joinType();
+        // Push onto a side only when the other side is not preserved.
+        boolean pushLeft = !type.preservesRight();
+        boolean pushRight = !type.preservesLeft();
+
         if (select.where().isPresent()) {
             for (ExpressionAst clause : clauses(select.where().get())) {
                 String side = clauseSide(clause, leftName, leftTable, rightName, rightTable);
-                if (leftName.equals(side)) leftClauses.add(clause);
-                else if (rightName.equals(side)) rightClauses.add(clause);
+                if (leftName.equals(side) && pushLeft) leftClauses.add(clause);
+                else if (rightName.equals(side) && pushRight) rightClauses.add(clause);
                 else above.add(clause);
             }
         }
         Plan left = sidePlan(leftName, leftClauses);
         Plan right = sidePlan(rightName, rightClauses);
         ExpressionAst condition = select.join().orElseThrow().condition();
-        List<Priced> priced = pricedJoins(left, right, condition, database);
+        List<Priced> priced = pricedJoins(left, right, condition, type, database);
         Priced winner = cheapestJoin(priced);
         List<JoinCandidate> candidates = listed(priced).stream()
                 .map(candidate -> new JoinCandidate(candidate.label(), candidate.cost(), candidate == winner))
                 .toList();
-        Plan join = new JoinPlan(left, right, condition, winner.method(), winner.readLeftFirst(), candidates);
+        Plan join = new JoinPlan(left, right, condition, type, winner.method(), winner.readLeftFirst(), candidates);
         return above.isEmpty() ? join : new FilterPlan(join, and(above));
     }
 
     /** All executable join implementations, including both read/build orders, for manual selection. */
     public List<JoinPlan> joinAlternatives(JoinPlan join, Database database) {
-        List<Priced> priced = pricedJoins(join.left(), join.right(), join.condition(), database);
+        List<Priced> priced = pricedJoins(join.left(), join.right(), join.condition(), join.type(), database);
         Priced hash = cheaper(priced, JoinMethod.HASH);
         if (hash != null) {
             String first = tableName(hash.readLeftFirst() ? join.right() : join.left());
@@ -227,7 +234,7 @@ public final class CostBasedPlanner implements Planner {
             priced.add(new Priced(JoinMethod.HASH, !hash.readLeftFirst(),
                     "Hash join, build " + first + " then read " + second, hash.cost()));
         }
-        return priced.stream().map(p -> new JoinPlan(join.left(), join.right(), join.condition(),
+        return priced.stream().map(p -> new JoinPlan(join.left(), join.right(), join.condition(), join.type(), 
                 p.method(), p.readLeftFirst(), List.of(new JoinCandidate(p.label(), p.cost(), true)))).toList();
     }
 
@@ -237,7 +244,7 @@ public final class CostBasedPlanner implements Planner {
         throw new IllegalArgumentException("Join inputs must be table scans or filters over table scans");
     }
 
-    private List<Priced> pricedJoins(Plan left, Plan right, ExpressionAst condition, Database database) {
+    private List<Priced> pricedJoins(Plan left, Plan right, ExpressionAst condition, JoinType type, Database database) {
         String leftName = tableName(left);
         String rightName = tableName(right);
         Table leftTable = database.table(leftName);
@@ -248,17 +255,17 @@ public final class CostBasedPlanner implements Planner {
         boolean equality = comparison.operator() == BinaryOperator.EQUAL && leftKey != null && rightKey != null;
 
         List<Priced> priced = new ArrayList<>();
-        priced.add(nestedLoop(left, right, true, leftName, rightName, database));
-        priced.add(nestedLoop(left, right, false, leftName, rightName, database));
+        priced.add(nestedLoop(left, right, true, leftName, rightName, type, database));
+        priced.add(nestedLoop(left, right, false, leftName, rightName, type, database));
         if (equality) {
             if (database.index(rightName, rightKey.name()).isPresent()) {
-                priced.add(indexLoop(left, right, true, leftName, rightName, rightKey.name(), database));
+                priced.add(indexLoop(left, right, true, leftName, rightName, rightKey.name(), type, database));
             }
             if (database.index(leftName, leftKey.name()).isPresent()) {
-                priced.add(indexLoop(left, right, false, leftName, rightName, leftKey.name(), database));
+                priced.add(indexLoop(left, right, false, leftName, rightName, leftKey.name(), type, database));
             }
-            priced.add(mergeJoin(left, right, leftName, rightName, leftKey.name(), rightKey.name(), database));
-            priced.add(hashJoin(left, right, leftName, rightName, database));
+            priced.add(mergeJoin(left, right, leftName, rightName, leftKey.name(), rightKey.name(), type, database));
+            priced.add(hashJoin(left, right, leftName, rightName, type, database));
         }
         return priced;
     }
@@ -338,19 +345,21 @@ public final class CostBasedPlanner implements Planner {
     }
 
     private Priced nestedLoop(Plan left, Plan right, boolean readLeftFirst, String leftName, String rightName,
-                              Database database) {
+                              JoinType type, Database database) {
         Plan outer = readLeftFirst ? left : right;
         Plan inner = readLeftFirst ? right : left;
         String outerName = readLeftFirst ? leftName : rightName;
         String innerName = readLeftFirst ? rightName : leftName;
         double cost = cost(outer, database) + card(outer, database) * cost(inner, database);
+        if (type.preservesLeft()) cost += database.table(leftName).rows().size() * CPU_OPERATOR_COST;
+        if (type.preservesRight()) cost += database.table(rightName).rows().size() * CPU_OPERATOR_COST;
         return new Priced(JoinMethod.NESTED_LOOP, readLeftFirst,
                 "Nested loop, read " + outerName + " then " + innerName, cost);
     }
 
     /** Inner side is the indexed table. {@code readLeftFirst} means the written left table is the outer. */
     private Priced indexLoop(Plan left, Plan right, boolean readLeftFirst, String leftName, String rightName,
-                             String innerColumn, Database database) {
+                             String innerColumn, JoinType type,Database database) {
         Plan outer = readLeftFirst ? left : right;
         Plan inner = readLeftFirst ? right : left;
         String outerName = readLeftFirst ? leftName : rightName;
@@ -361,6 +370,8 @@ public final class CostBasedPlanner implements Planner {
         double perOuter = indexProbe(tableRows) + matches;
         if (inner instanceof FilterPlan) perOuter += matches * CPU_OPERATOR_COST;
         double cost = cost(outer, database) + card(outer, database) * perOuter;
+        boolean innerPreserved = readLeftFirst ? type.preservesRight() : type.preservesLeft();
+        if (innerPreserved) cost += tableRows * CPU_OPERATOR_COST; // final pass emits unmatched inner rows
         return new Priced(JoinMethod.INDEX_NESTED_LOOP, readLeftFirst,
                 "Index nested loop, read " + outerName + " then " + innerName, cost);
     }
@@ -370,11 +381,13 @@ public final class CostBasedPlanner implements Planner {
      * Otherwise it is sorted, at {@code 0.25 * rows * log2(rows)}. Listed before hash, so a tie runs this.
      */
     private Priced mergeJoin(Plan left, Plan right, String leftName, String rightName, String leftColumn,
-                             String rightColumn, Database database) {
+                             String rightColumn, JoinType type, Database database) {
         double cost = cost(left, database) + cost(right, database)
                 + sortCost(left, leftName, leftColumn, database)
                 + sortCost(right, rightName, rightColumn, database)
                 + CPU_OPERATOR_COST * (card(left, database) + card(right, database));
+        if (type.preservesLeft()) cost += database.table(leftName).rows().size() * CPU_OPERATOR_COST;
+        if (type.preservesRight()) cost += database.table(rightName).rows().size() * CPU_OPERATOR_COST;
         return new Priced(JoinMethod.MERGE, true,
                 "Merge join, " + leftName + " then " + rightName, cost);
     }
@@ -391,12 +404,15 @@ public final class CostBasedPlanner implements Planner {
     }
 
     /** Builds on the smaller post-filter estimate. A tie builds the written left table. */
-    private Priced hashJoin(Plan left, Plan right, String leftName, String rightName, Database database) {
+    private Priced hashJoin(Plan left, Plan right, String leftName, String rightName, JoinType type,
+                            Database database) {
         boolean buildLeft = card(left, database) <= card(right, database);
         Plan build = buildLeft ? left : right;
         Plan probe = buildLeft ? right : left;
         double cost = cost(build, database) + cost(probe, database)
                 + CPU_OPERATOR_COST * (card(build, database) + card(probe, database));
+        if (type.preservesLeft()) cost += database.table(leftName).rows().size() * CPU_OPERATOR_COST;
+        if (type.preservesRight()) cost += database.table(rightName).rows().size() * CPU_OPERATOR_COST;
         String buildName = buildLeft ? leftName : rightName;
         String probeName = buildLeft ? rightName : leftName;
         return new Priced(JoinMethod.HASH, buildLeft,
