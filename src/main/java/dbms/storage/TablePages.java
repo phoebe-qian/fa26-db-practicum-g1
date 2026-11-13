@@ -49,14 +49,17 @@ public final class TablePages implements AutoCloseable {
         byte[] data = encode(table);
         List<Long> pages = new ArrayList<>();
         try {
+            int payload = PageStore.PAGE_SIZE - PageHeader.SIZE;
             for (int offset = 0; offset < data.length;) {
                 long id = freePages.isEmpty() ? store.allocatePage() : freePages.removeFirst();
                 pages.add(id);
-                int count = Math.min(PageStore.PAGE_SIZE, data.length - offset);
+                int count = Math.min(payload, data.length - offset);
                 try (var page = pool.fetchPage(id)) {
                     var buffer = page.write();
+                    buffer.position(PageHeader.SIZE);
                     buffer.put(data, offset, count);
                     while (buffer.hasRemaining()) buffer.put((byte) 0);
+                    PageHeader.stamp(buffer.array());
                 }
                 offset += count;
             }
@@ -74,9 +77,14 @@ public final class TablePages implements AutoCloseable {
         if (!versions.contains(reference)) throw new IllegalArgumentException("Table version has been released");
         byte[] data = new byte[reference.byteLength()];
         int offset = 0;
+        int payload = PageStore.PAGE_SIZE - PageHeader.SIZE;
         for (long id : reference.pages()) {
-            int count = Math.min(PageStore.PAGE_SIZE, data.length - offset);
-            try (var page = pool.fetchPage(id)) { page.read().get(data, offset, count); }
+            int count = Math.min(payload, data.length - offset);
+            try (var page = pool.fetchPage(id)) {
+                var buffer = page.read();
+                buffer.position(PageHeader.SIZE);
+                buffer.get(data, offset, count);
+            }
             offset += count;
         }
         List<Row> rows = new ArrayList<>(reference.rowCount());

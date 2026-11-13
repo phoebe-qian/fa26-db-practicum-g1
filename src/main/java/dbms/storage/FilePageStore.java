@@ -69,7 +69,9 @@ public final class FilePageStore implements PageStore {
         long originalSize = file.size();
         long pageNumber = originalSize / PAGE_SIZE;
         try {
-            writeAt(pageNumber, new byte[PAGE_SIZE]);
+            byte[] blank = new byte[PAGE_SIZE];
+            PageHeader.stamp(blank);
+            writeAt(pageNumber, blank);
             return pageNumber;
         } catch (IOException failure) {
             try {
@@ -92,7 +94,9 @@ public final class FilePageStore implements PageStore {
             if (count == 0) throw new IOException("Page read made no progress: " + pageNumber);
         }
 
-        return buffer.array();
+        byte[] data = buffer.array();
+        PageHeader.verify(data);
+        return data;
     }
 
     @Override public void writePage(long pageNumber, byte[] data) throws IOException {
@@ -100,6 +104,7 @@ public final class FilePageStore implements PageStore {
             throw new IllegalArgumentException("Expected exactly " + PAGE_SIZE + " bytes");
         }
         requirePage(pageNumber);
+        PageHeader.verify(data);
         writeAt(pageNumber, data);
     }
 

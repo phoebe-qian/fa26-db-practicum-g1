@@ -83,9 +83,10 @@ class FilePageStoreIoTest {
             long page = store.allocatePage();
             byte[] expected = new byte[PageStore.PAGE_SIZE];
 
-            for (int i = 0; i < expected.length; i++) {
+            for (int i = PageHeader.SIZE; i < expected.length; i++) {
                 expected[i] = (byte) i;
             }
+            PageHeader.stamp(expected);
 
             store.writePage(page, expected);
             assertArrayEquals(expected, store.readPage(page));
@@ -132,8 +133,9 @@ class FilePageStoreIoTest {
             store.allocatePage();
             file.noProgressWrite = true;
 
-            assertThrows(IOException.class,
-                    () -> store.writePage(0, new byte[PageStore.PAGE_SIZE]));
+            byte[] page = new byte[PageStore.PAGE_SIZE];
+            PageHeader.stamp(page);
+            assertThrows(IOException.class, () -> store.writePage(0, page));
         }
     }
 
@@ -150,7 +152,9 @@ class FilePageStoreIoTest {
             assertThrows(IOException.class, store::allocatePage);
 
             assertEquals(originalSize, file.size());
-            assertArrayEquals(new byte[PageStore.PAGE_SIZE], store.readPage(0));
+            byte[] blank = new byte[PageStore.PAGE_SIZE];
+            PageHeader.stamp(blank);
+            assertArrayEquals(blank, store.readPage(0));
         }
     }
 }
