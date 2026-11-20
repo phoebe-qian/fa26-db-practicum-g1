@@ -25,7 +25,8 @@ import java.util.Set;
  * Immutable table versions encoded across cached pages. Metadata lives in the session's catalog.
  * A heap page holds whole rows. A text value that does not fit on an empty page is stored on
  * overflow pages. A write builds new pages. Superseded versions are recycled only after the catalog
- * releases them. This adapter materializes tables for the existing evaluator; it is not a streaming executor.
+ * releases them. {@link #read} still builds a whole {@code Table}. {@link #scan} yields one heap page
+ * at a time for a filter, projection, or limit.
  */
 public final class TablePages implements AutoCloseable {
     public record Reference(List<Column> schema, int rowCount, int byteLength, List<Long> pages) {
@@ -107,6 +108,16 @@ public final class TablePages implements AutoCloseable {
         List<Row> rows = new ArrayList<>(slots.size());
         for (byte[] slot : slots) rows.add(decodeRow(slot, reference.schema().size()));
         return new Table(reference.schema(), rows);
+    }
+
+    /**
+     * Rows of one version, decoded from one pinned heap page at a time.
+     * The caller closes the cursor, which drops the pin.
+     */
+    public Cursor scan(Reference reference) {
+        requireOpen();
+        if (!versions.contains(reference)) throw new IllegalArgumentException("Table version has been released");
+        return new Cursor(reference);
     }
 
     /** Retain current and transaction-snapshot versions; recycle all other pages. */
@@ -394,6 +405,122 @@ public final class TablePages implements AutoCloseable {
 
     private void requireOpen() {
         if (closed) throw new IllegalStateException("Table storage is closed");
+    }
+
+    /**
+     * One heap page stays pinned while its rows are handed out. Overflow pages are pinned only while
+     * that row is built, then unpinned before the row is returned. The heap page is unpinned before
+     * the next one. A one-page pool cannot hold the heap page and an overflow page together, so the
+     * heap pin is dropped for the overflow read and taken again before the row is returned.
+     */
+    public final class Cursor implements AutoCloseable {
+        private final Reference reference;
+        private int nextPage;
+        private BufferPool.PageHandle handle;
+        private long pinnedId = -1;
+        private List<byte[]> slots = List.of();
+        private int slot;
+        private Row current;
+        private boolean finished;
+        private boolean closed;
+
+        private Cursor(Reference reference) { this.reference = reference; }
+
+        public List<Column> schema() { return reference.schema(); }
+
+        public Row row() { return current; }
+
+        /** The next row, or false when every heap page has been handed out. */
+        public boolean advance() throws IOException {
+            if (closed) throw new IllegalStateException("Table cursor is closed");
+            if (finished) return false;
+            while (true) {
+                if (slot >= slots.size()) {
+                    if (!openNextHeap()) {
+                        finished = true;
+                        current = null;
+                        return false;
+                    }
+                    continue;
+                }
+                byte[] bytes = slots.get(slot++);
+                boolean spilled = overflows(bytes);
+                if (spilled) release();
+                current = decodeRow(bytes, reference.schema().size());
+                if (spilled) handle = pool.fetchPage(pinnedId);
+                return true;
+            }
+        }
+
+        @Override public void close() {
+            if (closed) return;
+            release();
+            closed = true;
+        }
+
+        /** Heap pages are a prefix of the version. The first overflow page ends the scan. */
+        private boolean openNextHeap() throws IOException {
+            release();
+            slots = List.of();
+            slot = 0;
+            List<Long> ids = reference.pages();
+            while (nextPage < ids.size()) {
+                long id = ids.get(nextPage++);
+                BufferPool.PageHandle opened = pool.fetchPage(id);
+                byte[] page = new byte[PageStore.PAGE_SIZE];
+                opened.read().get(page);
+                int pageKind = kind(page);
+                if (pageKind == OVERFLOW) {
+                    opened.close();
+                    nextPage = ids.size();
+                    return false;
+                }
+                if (pageKind != HEAP) {
+                    opened.close();
+                    throw new IOException("Unknown page kind");
+                }
+                handle = opened;
+                pinnedId = id;
+                slots = slotsOf(page);
+                if (!slots.isEmpty()) return true;
+                release();
+            }
+            return false;
+        }
+
+        private void release() {
+            if (handle == null) return;
+            handle.close();
+            handle = null;
+        }
+    }
+
+    /** True when any value in the slot is an overflow pointer. */
+    private static boolean overflows(byte[] slot) throws IOException {
+        try (var input = new DataInputStream(new ByteArrayInputStream(slot))) {
+            while (input.available() > 0) {
+                switch (input.readUnsignedByte()) {
+                    case 0 -> { }
+                    case 1 -> input.skipNBytes(Long.BYTES);
+                    case 2 -> input.skipNBytes(Double.BYTES);
+                    case 3 -> {
+                        int length = input.readInt();
+                        if (length < 0) throw new IOException("Invalid text length");
+                        input.skipNBytes(length);
+                    }
+                    case 4 -> input.skipNBytes(Integer.BYTES);
+                    case 5 -> input.skipNBytes(Float.BYTES);
+                    case 6 -> input.skipNBytes(1);
+                    case 7 -> input.skipNBytes(Short.BYTES);
+                    case 8 -> input.skipNBytes(1);
+                    case 9 -> { return true; }
+                    default -> throw new IOException("Unknown stored value type");
+                }
+            }
+        } catch (EOFException e) {
+            throw new IOException("Slot is not one complete row");
+        }
+        return false;
     }
 
     /** One row, with the texts that are pointers already chosen. Page ids are filled before the heap page is written. */

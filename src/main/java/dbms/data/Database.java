@@ -93,6 +93,18 @@ public final class Database implements AutoCloseable {
         return load(table);
     }
 
+    /**
+     * A cursor that pins one heap page at a time. The caller closes it.
+     * An in-memory database has no pages; use {@link #table} there.
+     */
+    public TablePages.Cursor cursor(String name) {
+        requireOpen();
+        if (storage == null) throw new IllegalStateException("Database is not page-backed");
+        StoredTable table = tables.get(name.toLowerCase());
+        if (table == null) throw new IllegalArgumentException("Table \"" + name + "\" does not exist");
+        return storage.scan(table.pages());
+    }
+
     public boolean hasTable(String name) { requireOpen(); return tables.containsKey(name.toLowerCase()); }
 
     public List<String> tableNames() { requireOpen(); return List.copyOf(tables.keySet()); }
