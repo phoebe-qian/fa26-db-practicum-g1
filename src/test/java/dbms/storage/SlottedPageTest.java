@@ -39,6 +39,7 @@ class SlottedPageTest {
     private static final int MAX_ROW = PAGE - HEADER - 8 - 8;
 
     @TempDir Path directory;
+    private int storedFiles;
 
     @Test void eachSlotIsOneCompleteRow() throws IOException {
         List<Row> rows = new ArrayList<>();
@@ -67,7 +68,7 @@ class SlottedPageTest {
         }
         assertEquals(rows.size(), slots.size());
         for (int i = 0; i < rows.size(); i++) {
-            List<Field> fields = decode(slots.get(i), pages, 1);
+            List<Field> fields = decode(slots.get(i), pages, List.of(ColumnType.INTEGER));
             assertEquals(1, fields.size());
             assertFalse(fields.get(0).pointer());
             assertEquals(List.of((long) i), values(fields));
@@ -75,9 +76,11 @@ class SlottedPageTest {
     }
 
     @Test void rowThatWouldCrossAPageBoundaryIsOneSlot() throws IOException {
-        // 3000 encoded bytes. The old 4088-byte payload would start the second row with 1088 bytes left.
+        // One null bit, a 4-byte length, and 2995 bytes: 3000. The old 4088-byte payload would start
+        // the second row with 1088 bytes left.
         String text = "x".repeat(2995);
         assertEquals(3000, inlineText(text).length);
+        assertEquals(0, inlineText(text)[0]);
         assertTrue(3000 <= MAX_ROW);
         assertTrue(4088 - 3000 < 3000);
         Table table = new Table(List.of(new Column("text", ColumnType.TEXT)),
@@ -104,7 +107,7 @@ class SlottedPageTest {
                         new Column("d", ColumnType.DOUBLE)),
                 List.of(new Row(List.of(text, 42L, 3.5)),
                         new Row(List.of("", NullValue.INSTANCE, Double.NaN)),
-                        new Row(List.of("short", 7, -0.0))));
+                        new Row(List.of("short", 7L, -0.0))));
         Path file = directory.resolve("wide.db");
         try (var db = new Database(new FilePageStore(file), 1)) {
             db.addTable("data", expected);
@@ -113,7 +116,10 @@ class SlottedPageTest {
         List<byte[]> pages = allPages(file);
         List<byte[]> slots = heapSlots(pages);
         assertEquals(3, slots.size());
-        List<Field> wide = decode(slots.get(0), pages, 3);
+        List<Field> wide = decode(slots.get(0), pages, List.of(ColumnType.TEXT, ColumnType.INTEGER, ColumnType.DOUBLE));
+        ByteBuffer wideBytes = ByteBuffer.wrap(slots.get(0));
+        assertEquals(0, wideBytes.get());
+        assertEquals(-1, wideBytes.getInt());
         assertTrue(wide.get(0).pointer());
         assertFalse(wide.get(1).pointer());
         assertFalse(wide.get(2).pointer());
@@ -121,13 +127,16 @@ class SlottedPageTest {
         assertEquals(42L, wide.get(1).value());
         assertEquals(3.5, (Double) wide.get(2).value(), 0.0);
         assertTrue(slots.get(0).length < text.getBytes(StandardCharsets.UTF_8).length);
-        List<Field> blank = decode(slots.get(1), pages, 3);
+        List<Field> blank = decode(slots.get(1), pages, List.of(ColumnType.TEXT, ColumnType.INTEGER, ColumnType.DOUBLE));
+        assertEquals(1 + Integer.BYTES + Double.BYTES, slots.get(1).length);
+        assertEquals(0b0000_0010, slots.get(1)[0]);
         assertEquals("", blank.get(0).value());
         assertEquals(NullValue.INSTANCE, blank.get(1).value());
         assertEquals(Double.doubleToRawLongBits(Double.NaN),
                 Double.doubleToRawLongBits((Double) blank.get(2).value()));
-        List<Field> shortRow = decode(slots.get(2), pages, 3);
-        assertEquals(List.of("short", 7), List.of(shortRow.get(0).value(), shortRow.get(1).value()));
+        List<Field> shortRow = decode(slots.get(2), pages, List.of(ColumnType.TEXT, ColumnType.INTEGER, ColumnType.DOUBLE));
+        assertEquals(0, slots.get(2)[0]);
+        assertEquals(List.of("short", 7L), List.of(shortRow.get(0).value(), shortRow.get(1).value()));
         assertEquals(Double.doubleToRawLongBits(-0.0),
                 Double.doubleToRawLongBits((Double) shortRow.get(2).value()));
     }
@@ -149,7 +158,8 @@ class SlottedPageTest {
         assertEquals(table, written.storageRead);
         List<byte[]> slots = heapSlots(written.pages);
         assertEquals(1, slots.size());
-        List<Field> fields = decode(slots.get(0), written.pages, 3);
+        List<Field> fields = decode(slots.get(0), written.pages,
+                List.of(ColumnType.TEXT, ColumnType.TEXT, ColumnType.TEXT));
         assertTrue(fields.get(0).pointer());
         assertFalse(fields.get(1).pointer());
         assertFalse(fields.get(2).pointer());
@@ -161,11 +171,12 @@ class SlottedPageTest {
                 List.of(new Row(List.of(1L)), new Row(List.of(2L))));
         List<Column> wide = new ArrayList<>();
         List<Object> numbers = new ArrayList<>();
-        for (int i = 0; i < 453; i++) {
+        int columns = 502;
+        for (int i = 0; i < columns; i++) {
             wide.add(new Column("c" + i, ColumnType.INTEGER));
             numbers.add((long) i);
         }
-        assertTrue(453 * (1 + Long.BYTES) > MAX_ROW);
+        assertTrue((columns + 7) / 8 + columns * Long.BYTES > MAX_ROW);
         Table unfit = new Table(wide, List.of(new Row(numbers)));
         Path file = directory.resolve("numbers.db");
         try (var storage = new TablePages(new FilePageStore(file), 2)) {
@@ -180,6 +191,47 @@ class SlottedPageTest {
             db.addTable("nums", stored);
             assertThrows(IllegalArgumentException.class, () -> db.replaceTable("nums", unfit));
             assertEquals(stored, db.table("nums"));
+        }
+    }
+
+    @Test void nullBitAndIntegerHaveNoTypeTag() throws IOException {
+        byte[] absent = heapSlots(storedPages(new Table(List.of(new Column("n", ColumnType.INTEGER)),
+                List.of(new Row(List.of(NullValue.INSTANCE)))))).get(0);
+        assertArrayEquals(new byte[] {1}, absent);
+
+        byte[] integer = heapSlots(storedPages(new Table(List.of(new Column("n", ColumnType.INTEGER)),
+                List.of(new Row(List.of(Integer.valueOf(7))))))).get(0);
+        assertEquals(1 + Long.BYTES, integer.length);
+        assertEquals(0, integer[0]);
+        assertEquals(7L, ByteBuffer.wrap(integer).getLong(1));
+
+        List<Column> schema = new ArrayList<>();
+        List<Object> values = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            schema.add(new Column("c" + i, ColumnType.INTEGER));
+            values.add(i == 0 ? Integer.valueOf(7) : NullValue.INSTANCE);
+        }
+        Table table = new Table(schema, List.of(new Row(values)));
+        List<byte[]> slots = heapSlots(storedPages(table));
+        assertEquals(1, slots.size());
+        byte[] slot = slots.get(0);
+        assertEquals(2 + Long.BYTES, slot.length);
+        assertEquals((byte) 0b1111_1110, slot[0]);
+        assertEquals((byte) 0b0000_0001, slot[1]);
+        assertEquals(7L, ByteBuffer.wrap(slot).getLong(2));
+        List<Field> fields = decode(slot, List.of(), schema.stream().map(Column::type).toList());
+        assertEquals(7L, fields.get(0).value());
+        for (int i = 1; i < fields.size(); i++) assertEquals(NullValue.INSTANCE, fields.get(i).value());
+
+        Table stored = new Table(List.of(new Column("id", ColumnType.INTEGER)), List.of(new Row(List.of(1L))));
+        Table mismatch = new Table(List.of(new Column("id", ColumnType.INTEGER)), List.of(new Row(List.of("nope"))));
+        Path file = directory.resolve("mismatch.db");
+        try (var storage = new TablePages(new FilePageStore(file), 1)) {
+            var kept = storage.write(stored);
+            long size = Files.size(file);
+            assertThrows(IllegalArgumentException.class, () -> storage.write(mismatch));
+            assertEquals(size, Files.size(file));
+            assertEquals(stored, storage.read(kept));
         }
     }
 
@@ -229,7 +281,7 @@ class SlottedPageTest {
     }
 
     private List<byte[]> storedPages(Table table) throws IOException {
-        Path file = directory.resolve("slots-" + table.rows().size() + ".db");
+        Path file = directory.resolve("slots-" + storedFiles++ + ".db");
         var reference = writeReference(file, table);
         return pages(file, reference.pages());
     }
@@ -313,34 +365,38 @@ class SlottedPageTest {
         return slots;
     }
 
-    private static List<Field> decode(byte[] slot, List<byte[]> pages, int columns) throws IOException {
+    /** Column 0 is the low bit of the first byte. A set bit is absent and has no value bytes. */
+    private static List<Field> decode(byte[] slot, List<byte[]> pages, List<ColumnType> types) throws IOException {
         try (var input = new DataInputStream(new ByteArrayInputStream(slot))) {
+            byte[] bitmap = input.readNBytes((types.size() + 7) / 8);
+            assertEquals((types.size() + 7) / 8, bitmap.length);
             List<Field> fields = new ArrayList<>();
-            for (int i = 0; i < columns; i++) fields.add(readField(input, pages));
+            for (int i = 0; i < types.size(); i++) {
+                if ((bitmap[i >>> 3] & (1 << (i & 7))) != 0) {
+                    fields.add(new Field(NullValue.INSTANCE, false));
+                    continue;
+                }
+                fields.add(switch (types.get(i)) {
+                    case INTEGER -> new Field(input.readLong(), false);
+                    case DOUBLE -> new Field(input.readDouble(), false);
+                    case TEXT -> readText(input, pages);
+                });
+            }
             assertEquals(0, input.available(), "slot is more than one row");
             return fields;
         }
     }
 
-    private static Field readField(DataInputStream input, List<byte[]> pages) throws IOException {
-        return switch (input.readUnsignedByte()) {
-            case 0 -> new Field(NullValue.INSTANCE, false);
-            case 1 -> new Field(input.readLong(), false);
-            case 2 -> new Field(input.readDouble(), false);
-            case 3 -> {
-                int length = input.readInt();
-                assertTrue(length >= 0 && length <= input.available());
-                yield new Field(new String(input.readNBytes(length), StandardCharsets.UTF_8), false);
-            }
-            case 4 -> new Field(input.readInt(), false);
-            case 9 -> {
-                long first = input.readLong();
-                int length = input.readInt();
-                assertTrue(length >= 0);
-                yield new Field(new String(overflow(pages, first, length), StandardCharsets.UTF_8), true);
-            }
-            default -> throw new AssertionError("unexpected value tag");
-        };
+    private static Field readText(DataInputStream input, List<byte[]> pages) throws IOException {
+        int length = input.readInt();
+        if (length == -1) {
+            long first = input.readLong();
+            int total = input.readInt();
+            assertTrue(total >= 0);
+            return new Field(new String(overflow(pages, first, total), StandardCharsets.UTF_8), true);
+        }
+        assertTrue(length >= 0 && length <= input.available());
+        return new Field(new String(input.readNBytes(length), StandardCharsets.UTF_8), false);
     }
 
     private static byte[] overflow(List<byte[]> pages, long first, int length) throws IOException {
@@ -370,7 +426,7 @@ class SlottedPageTest {
         byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
         var bytes = new ByteArrayOutputStream();
         try (var output = new DataOutputStream(bytes)) {
-            output.writeByte(3);
+            output.writeByte(0);
             output.writeInt(utf8.length);
             output.write(utf8);
         }
