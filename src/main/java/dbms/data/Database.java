@@ -10,6 +10,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -72,8 +73,8 @@ public final class Database implements AutoCloseable {
         RecoveryManager manager = new RecoveryManager(logPath);
         manager.recover(this::apply);
         for (IndexDefinition definition : definitions.values()) {
-            Table table = load(tables.get(definition.tableName().toLowerCase()));
-            trees.put(definition.name().toLowerCase(), tree(table, definition));
+            trees.put(definition.name().toLowerCase(),
+                    tree(tables.get(definition.tableName().toLowerCase()), definition));
         }
         recovery = manager;
     }
@@ -148,9 +149,24 @@ public final class Database implements AutoCloseable {
     public void replaceTable(String name, Table table) {
         String key = name.toLowerCase();
         table(name);
-        Map<String, ColumnIndex> rebuilt = treesFor(key, table);
-        logSingleChange(Map.of(key, table), definitions);
-        tables.put(key, store(table));
+        if (storage == null) {
+            Map<String, ColumnIndex> rebuilt = treesFor(key, table);
+            logSingleChange(Map.of(key, table), definitions);
+            tables.put(key, store(table));
+            trees.putAll(rebuilt);
+            reclaimPages();
+            return;
+        }
+        StoredTable stored = store(table);
+        Map<String, ColumnIndex> rebuilt;
+        try {
+            rebuilt = treesFor(key, stored.pages());
+            logSingleChange(Map.of(key, table), definitions);
+        } catch (RuntimeException e) {
+            reclaimPages();
+            throw e;
+        }
+        tables.put(key, stored);
         trees.putAll(rebuilt);
         reclaimPages();
     }
@@ -158,6 +174,45 @@ public final class Database implements AutoCloseable {
     /** The built tree for this column, when a definition names it. */
     public Optional<ColumnIndex> index(String tableName, String column) {
         return find(tableName, column).map(definition -> trees.get(definition.name().toLowerCase()));
+    }
+
+    /**
+     * Rows whose indexed value falls between the bounds, in table order.
+     * A page-backed lookup pins one heap page, decodes that slot, and unpins it. It does not read the other pages.
+     */
+    public Table indexRows(String tableName, String column, Object low, boolean lowInclusive,
+                           Object high, boolean highInclusive) {
+        ColumnIndex index = index(tableName, column).orElseThrow();
+        if (storage == null) {
+            Table table = table(tableName);
+            List<Row> rows = index.range(low, lowInclusive, high, highInclusive).stream()
+                    .map(table.rows()::get).toList();
+            return new Table(table.schema(), rows);
+        }
+        StoredTable stored = requireStored(tableName);
+        List<ColumnIndex.Slot> found = new ArrayList<>(index.matching(low, lowInclusive, high, highInclusive));
+        List<Long> order = stored.pages().pages();
+        found.sort(Comparator.comparingInt((ColumnIndex.Slot slot) -> order.indexOf(slot.pageId()))
+                .thenComparingInt(ColumnIndex.Slot::slot));
+        List<Row> rows = new ArrayList<>(found.size());
+        for (ColumnIndex.Slot slot : found) rows.add(readSlot(stored.pages(), slot));
+        return new Table(stored.pages().schema(), rows);
+    }
+
+    /**
+     * Indexed rows in join-key order. Rows of one key stay in table order. Null keys are absent.
+     * Each page-backed row is read from its heap page and slot.
+     */
+    public List<Row> indexRowsInKeyOrder(String tableName, String column) {
+        ColumnIndex index = index(tableName, column).orElseThrow();
+        if (storage == null) {
+            Table table = table(tableName);
+            return index.positionsInKeyOrder().stream().map(table.rows()::get).toList();
+        }
+        StoredTable stored = requireStored(tableName);
+        List<Row> rows = new ArrayList<>();
+        for (ColumnIndex.Slot slot : index.slotsInKeyOrder()) rows.add(readSlot(stored.pages(), slot));
+        return rows;
     }
 
     /** The index name on this column, when one was created. */
@@ -171,13 +226,24 @@ public final class Database implements AutoCloseable {
         if (definitions.containsKey(key)) {
             throw new IllegalArgumentException("Index \"" + name + "\" already exists");
         }
-        Table table = table(tableName);
-        int position = table.columnIndex(column);
-        if (find(tableName, column).isPresent()) {
-            throw new IllegalArgumentException(
-                    "Column \"" + column + "\" of table \"" + tableName + "\" already has an index");
+        ColumnIndex tree;
+        if (storage == null) {
+            Table table = table(tableName);
+            int position = table.columnIndex(column);
+            if (find(tableName, column).isPresent()) {
+                throw new IllegalArgumentException(
+                        "Column \"" + column + "\" of table \"" + tableName + "\" already has an index");
+            }
+            tree = new ColumnIndex(table, position, unique);
+        } else {
+            StoredTable stored = requireStored(tableName);
+            int position = new Table(stored.pages().schema(), List.of()).columnIndex(column);
+            if (find(tableName, column).isPresent()) {
+                throw new IllegalArgumentException(
+                        "Column \"" + column + "\" of table \"" + tableName + "\" already has an index");
+            }
+            tree = new ColumnIndex(storage.scan(stored.pages()), position, unique);
         }
-        ColumnIndex tree = new ColumnIndex(table, position, unique);
         Map<String, IndexDefinition> withIndex = new LinkedHashMap<>(definitions);
         withIndex.put(key, new IndexDefinition(name, tableName, column, unique));
         logSingleChange(Map.of(), withIndex);
@@ -240,8 +306,8 @@ public final class Database implements AutoCloseable {
         requireTransaction("ROLLBACK");
         Map<String, ColumnIndex> rebuilt = new LinkedHashMap<>();
         for (IndexDefinition definition : snapshotDefinitions.values()) {
-            Table table = load(snapshot.get(definition.tableName().toLowerCase()));
-            rebuilt.put(definition.name().toLowerCase(), tree(table, definition));
+            rebuilt.put(definition.name().toLowerCase(),
+                    tree(snapshot.get(definition.tableName().toLowerCase()), definition));
         }
         tables.clear();
         tables.putAll(snapshot);
@@ -300,13 +366,43 @@ public final class Database implements AutoCloseable {
         Map<String, ColumnIndex> rebuilt = new LinkedHashMap<>();
         for (IndexDefinition definition : definitions.values()) {
             if (!definition.tableName().equalsIgnoreCase(tableKey)) continue;
-            rebuilt.put(definition.name().toLowerCase(), tree(table, definition));
+            rebuilt.put(definition.name().toLowerCase(),
+                    new ColumnIndex(table, table.columnIndex(definition.column()), definition.unique()));
         }
         return rebuilt;
     }
 
-    private static ColumnIndex tree(Table table, IndexDefinition definition) {
-        return new ColumnIndex(table, table.columnIndex(definition.column()), definition.unique());
+    /** Trees for {@code tableKey} built by walking {@code pages}. A failed build leaves them uninstalled. */
+    private Map<String, ColumnIndex> treesFor(String tableKey, TablePages.Reference pages) {
+        Map<String, ColumnIndex> rebuilt = new LinkedHashMap<>();
+        for (IndexDefinition definition : definitions.values()) {
+            if (!definition.tableName().equalsIgnoreCase(tableKey)) continue;
+            int column = new Table(pages.schema(), List.of()).columnIndex(definition.column());
+            rebuilt.put(definition.name().toLowerCase(),
+                    new ColumnIndex(storage.scan(pages), column, definition.unique()));
+        }
+        return rebuilt;
+    }
+
+    private ColumnIndex tree(StoredTable stored, IndexDefinition definition) {
+        if (storage == null) {
+            Table table = stored.memory();
+            return new ColumnIndex(table, table.columnIndex(definition.column()), definition.unique());
+        }
+        int column = new Table(stored.pages().schema(), List.of()).columnIndex(definition.column());
+        return new ColumnIndex(storage.scan(stored.pages()), column, definition.unique());
+    }
+
+    private StoredTable requireStored(String name) {
+        requireOpen();
+        StoredTable stored = tables.get(name.toLowerCase());
+        if (stored == null) throw new IllegalArgumentException("Table \"" + name + "\" does not exist");
+        return stored;
+    }
+
+    private Row readSlot(TablePages.Reference pages, ColumnIndex.Slot slot) {
+        try { return storage.readSlot(pages, slot.pageId(), slot.slot()); }
+        catch (IOException e) { throw new UncheckedIOException("Unable to read table pages", e); }
     }
 
     private void requireTransaction(String command) {

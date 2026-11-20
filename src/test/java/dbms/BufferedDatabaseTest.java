@@ -4,6 +4,9 @@ import dbms.data.*;
 import dbms.evaluator.SimpleEvaluator;
 import dbms.parser.JSqlParserAdapter;
 import dbms.planner.CostBasedPlanner;
+import dbms.planner.plan.IndexScanPlan;
+import dbms.planner.plan.Plan;
+import dbms.planner.plan.ProjectPlan;
 import dbms.storage.FilePageStore;
 import dbms.storage.PageStore;
 import org.junit.jupiter.api.Test;
@@ -178,6 +181,77 @@ class BufferedDatabaseTest {
             assertEquals(List.of(new Row(List.of(0L))), result.rows());
             assertEquals(0, after.pinnedPages());
             assertTrue(after.misses() - before.misses() < heapPages);
+        }
+    }
+
+    /** An equality lookup reads the one heap page that holds the row, then leaves the pool unpinned. */
+    @Test void equalityLookupMissesFewerHeapPagesThanAFullScan() throws IOException {
+        Path file = directory.resolve("index-lookup.db");
+        try (var db = new Database(new FilePageStore(file), 1)) {
+            List<Row> rows = new ArrayList<>();
+            for (long i = 0; i < 500; i++) rows.add(new Row(List.of(i)));
+            db.addTable("data", new Table(List.of(new Column("id", ColumnType.INTEGER)), rows));
+            run(db, "CREATE INDEX id_idx ON data (id)");
+            long heapPages = Files.size(file) / PageStore.PAGE_SIZE;
+            assertTrue(heapPages > 1);
+
+            Plan lookup = new CostBasedPlanner().plan(
+                    new JSqlParserAdapter().parse("SELECT id FROM data WHERE id = 250"), db);
+            Plan scan = new CostBasedPlanner().plan(
+                    new JSqlParserAdapter().parse("SELECT id FROM data"), db);
+            assertInstanceOf(ProjectPlan.class, lookup);
+            assertInstanceOf(IndexScanPlan.class, ((ProjectPlan) lookup).input());
+
+            db.addTable("pad", new Table(List.of(new Column("id", ColumnType.INTEGER)),
+                    List.of(new Row(List.of(0L)))));
+            var beforeLookup = db.bufferStatistics().orElseThrow();
+            Table found = new SimpleEvaluator().evaluate(lookup, db);
+            var afterLookup = db.bufferStatistics().orElseThrow();
+            assertEquals(List.of(new Row(List.of(250L))), found.rows());
+            assertEquals(0, afterLookup.pinnedPages());
+
+            var beforeScan = db.bufferStatistics().orElseThrow();
+            Table scanned = new SimpleEvaluator().evaluate(scan, db);
+            var afterScan = db.bufferStatistics().orElseThrow();
+            assertEquals(500, scanned.rows().size());
+            assertEquals(0, afterScan.pinnedPages());
+            long lookupMisses = afterLookup.misses() - beforeLookup.misses();
+            long scanMisses = afterScan.misses() - beforeScan.misses();
+            assertTrue(lookupMisses < scanMisses,
+                    "lookup misses " + lookupMisses + ", scan misses " + scanMisses);
+        }
+    }
+
+    /** ROLLBACK rebuilds page-and-slot addresses from the restored heap pages. */
+    @Test void lookupAfterRollbackFindsTheRestoredRow() throws IOException {
+        try (var db = Database.temporary(1)) {
+            List<Row> rows = new ArrayList<>();
+            for (long i = 0; i < 200; i++) rows.add(new Row(List.of(i, "row-" + i)));
+            db.addTable("data", new Table(
+                    List.of(new Column("id", ColumnType.INTEGER), new Column("note", ColumnType.TEXT)), rows));
+            run(db, "CREATE INDEX id_idx ON data (id)");
+            run(db, "BEGIN");
+            run(db, "DELETE FROM data WHERE id = 50");
+            run(db, "INSERT INTO data VALUES (50, 'replacement')");
+            run(db, "ROLLBACK");
+            assertEquals(List.of(new Row(List.of("row-50"))),
+                    run(db, "SELECT note FROM data WHERE id = 50").rows());
+            assertEquals(0, db.bufferStatistics().orElseThrow().pinnedPages());
+        }
+    }
+
+    /** A lookup decodes the overflow chain for the indexed slot and returns the whole text. */
+    @Test void indexLookupReturnsAnOverflowTextWhole() throws IOException {
+        String text = "overflow ".repeat(800);
+        assertTrue(text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > PageStore.PAGE_SIZE);
+        try (var db = Database.temporary(1)) {
+            db.addTable("data", new Table(
+                    List.of(new Column("id", ColumnType.INTEGER), new Column("note", ColumnType.TEXT)),
+                    List.of(new Row(List.of(1L, "short")), new Row(List.of(2L, text)), new Row(List.of(3L, "tail")))));
+            run(db, "CREATE INDEX id_idx ON data (id)");
+            assertEquals(List.of(new Row(List.of(text))),
+                    run(db, "SELECT note FROM data WHERE id = 2").rows());
+            assertEquals(0, db.bufferStatistics().orElseThrow().pinnedPages());
         }
     }
 

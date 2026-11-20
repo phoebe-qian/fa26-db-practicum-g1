@@ -120,6 +120,33 @@ public final class TablePages implements AutoCloseable {
         return new Cursor(reference);
     }
 
+    /**
+     * Pins one heap page, decodes one slot, and unpins the page.
+     * An overflow text drops that pin while its chain is read, so a one-page pool can hold the chain,
+     * and the heap page is unpinned again before this returns.
+     */
+    public Row readSlot(Reference reference, long pageId, int slot) throws IOException {
+        requireOpen();
+        if (!versions.contains(reference)) throw new IllegalArgumentException("Table version has been released");
+        if (!reference.pages().contains(pageId)) throw new IllegalArgumentException("Page is not part of this table");
+        BufferPool.PageHandle handle = pool.fetchPage(pageId);
+        try {
+            byte[] page = new byte[PageStore.PAGE_SIZE];
+            handle.read().get(page);
+            if (kind(page) != HEAP) throw new IOException("Expected a heap page");
+            List<byte[]> slots = slotsOf(page);
+            if (slot < 0 || slot >= slots.size()) throw new IOException("Slot is not on this page");
+            byte[] bytes = slots.get(slot);
+            if (overflows(bytes)) {
+                handle.close();
+                handle = null;
+            }
+            return decodeRow(bytes, reference.schema().size());
+        } finally {
+            if (handle != null) handle.close();
+        }
+    }
+
     /** Retain current and transaction-snapshot versions; recycle all other pages. */
     public void retain(Collection<Reference> retained) {
         requireOpen();
@@ -429,6 +456,18 @@ public final class TablePages implements AutoCloseable {
         public List<Column> schema() { return reference.schema(); }
 
         public Row row() { return current; }
+
+        /** Heap page id of {@link #row()}. */
+        public long pageId() {
+            if (current == null) throw new IllegalStateException("Table cursor has no row");
+            return pinnedId;
+        }
+
+        /** Slot directory index of {@link #row()}. */
+        public int slotNumber() {
+            if (current == null) throw new IllegalStateException("Table cursor has no row");
+            return slot - 1;
+        }
 
         /** The next row, or false when every heap page has been handed out. */
         public boolean advance() throws IOException {

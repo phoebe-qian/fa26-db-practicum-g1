@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
 
 public final class SimpleEvaluator implements Evaluator {
@@ -164,6 +165,10 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table indexScan(IndexScanPlan plan, Database database) {
+        if (database.bufferStatistics().isPresent()) {
+            return database.indexRows(plan.tableName(), plan.column(),
+                    plan.low(), plan.lowInclusive(), plan.high(), plan.highInclusive());
+        }
         Table table = database.table(plan.tableName());
         List<Row> rows = database.index(plan.tableName(), plan.column()).orElseThrow()
                 .range(plan.low(), plan.lowInclusive(), plan.high(), plan.highInclusive())
@@ -803,26 +808,46 @@ public final class SimpleEvaluator implements Evaluator {
         List<Row> rows = new ArrayList<>();
 
         if (database.index(tableName, column).isPresent()) {
-            boolean[] included = new boolean[raw.rows().size()];
-
-            for (int position : database.index(tableName, column).orElseThrow().positionsInKeyOrder()) {
-                rows.add(raw.rows().get(position));
-                included[position] = true;
-            }
-
-            // Some indexes omit NULL keys. Add any rows not returned by the index.
-            // Nulls sort last, so they stay at the end. A non-null row is out of key order.
-            int key = raw.columnIndex(column);
-            boolean appendedNonNull = false;
-            for (int i = 0; i < included.length; i++) {
-                if (!included[i]) {
-                    Row missing = raw.rows().get(i);
-                    rows.add(missing);
-                    if (!NullValue.isNull(missing.valueAt(key))) appendedNonNull = true;
+            if (database.bufferStatistics().isPresent()) {
+                rows.addAll(database.indexRowsInKeyOrder(tableName, column));
+                int key = raw.columnIndex(column);
+                int indexed = rows.size();
+                int nonNull = 0;
+                List<Row> missing = new ArrayList<>();
+                for (Row row : raw.rows()) {
+                    if (NullValue.isNull(row.valueAt(key))) missing.add(row);
+                    else nonNull++;
                 }
-            }
-            if (appendedNonNull) {
-                rows.sort((left, right) -> compareKeys(left.valueAt(key), right.valueAt(key)));
+                // A non-null row left out of the index is out of key order, so sort the whole side.
+                if (nonNull != indexed) {
+                    rows.clear();
+                    rows.addAll(raw.rows());
+                    rows.sort((left, right) -> compareKeys(left.valueAt(key), right.valueAt(key)));
+                } else {
+                    rows.addAll(missing);
+                }
+            } else {
+                boolean[] included = new boolean[raw.rows().size()];
+
+                for (int position : database.index(tableName, column).orElseThrow().positionsInKeyOrder()) {
+                    rows.add(raw.rows().get(position));
+                    included[position] = true;
+                }
+
+                // Some indexes omit NULL keys. Add any rows not returned by the index.
+                // Nulls sort last, so they stay at the end. A non-null row is out of key order.
+                int key = raw.columnIndex(column);
+                boolean appendedNonNull = false;
+                for (int i = 0; i < included.length; i++) {
+                    if (!included[i]) {
+                        Row missing = raw.rows().get(i);
+                        rows.add(missing);
+                        if (!NullValue.isNull(missing.valueAt(key))) appendedNonNull = true;
+                    }
+                }
+                if (appendedNonNull) {
+                    rows.sort((left, right) -> compareKeys(left.valueAt(key), right.valueAt(key)));
+                }
             }
         } else {
             rows.addAll(raw.rows());
@@ -880,14 +905,27 @@ public final class SimpleEvaluator implements Evaluator {
             boolean outerMatched = false;
             Object key = outerRow.valueAt(outerKey);
             if (!NullValue.isNull(key)) {
-                for (int position : index.range(key, true, key, true)) {
-                    Row innerRow = innerRaw.rows().get(position);
-                    if (residual != null && !passes(residual, innerRow, innerRaw)) continue;
-                    Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
-                    if (matched(plan.condition(), combined, shape)) {
-                        rows.add(combined);
-                        outerMatched = true;
-                        innerMatched[position] = true;
+                if (database.bufferStatistics().isPresent()) {
+                    for (Row innerRow : database.indexRows(innerName, column, key, true, key, true).rows()) {
+                        if (residual != null && !passes(residual, innerRow, innerRaw)) continue;
+                        Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
+                        if (matched(plan.condition(), combined, shape)) {
+                            rows.add(combined);
+                            outerMatched = true;
+                            int position = firstUnmarked(innerMatched, innerRaw.rows(), innerRow);
+                            if (position >= 0) innerMatched[position] = true;
+                        }
+                    }
+                } else {
+                    for (int position : index.range(key, true, key, true)) {
+                        Row innerRow = innerRaw.rows().get(position);
+                        if (residual != null && !passes(residual, innerRow, innerRaw)) continue;
+                        Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
+                        if (matched(plan.condition(), combined, shape)) {
+                            rows.add(combined);
+                            outerMatched = true;
+                            innerMatched[position] = true;
+                        }
                     }
                 }
             }
@@ -901,6 +939,34 @@ public final class SimpleEvaluator implements Evaluator {
             }
         }
         return new Table(shape.schema(), rows);
+    }
+
+    /** First unmarked row equal to {@code wanted}. NaN matches NaN, so a decoded slot lines up with the loaded table. */
+    private static int firstUnmarked(boolean[] matched, List<Row> rows, Row wanted) {
+        for (int i = 0; i < rows.size(); i++) {
+            if (!matched[i] && sameRow(rows.get(i), wanted)) return i;
+        }
+        return -1;
+    }
+
+    private static boolean sameRow(Row left, Row right) {
+        List<Object> a = left.values();
+        List<Object> b = right.values();
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            if (!sameValue(a.get(i), b.get(i))) return false;
+        }
+        return true;
+    }
+
+    private static boolean sameValue(Object left, Object right) {
+        if (left instanceof Double x && right instanceof Double y) {
+            return Double.doubleToLongBits(x) == Double.doubleToLongBits(y);
+        }
+        if (left instanceof Float x && right instanceof Float y) {
+            return Float.floatToIntBits(x) == Float.floatToIntBits(y);
+        }
+        return Objects.equals(left, right);
     }
 
     /** Same rename as {@link Table#qualifiedBy}, without copying the rows. */
