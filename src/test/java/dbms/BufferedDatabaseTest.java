@@ -3,7 +3,12 @@ package dbms;
 import dbms.data.*;
 import dbms.evaluator.SimpleEvaluator;
 import dbms.parser.JSqlParserAdapter;
+import dbms.parser.ast.ColumnAst;
+import dbms.parser.ast.OrderByAst;
 import dbms.planner.CostBasedPlanner;
+import dbms.planner.plan.ProjectPlan;
+import dbms.planner.plan.ScanPlan;
+import dbms.planner.plan.SortPlan;
 import dbms.storage.FilePageStore;
 import dbms.storage.PageStore;
 import org.junit.jupiter.api.Test;
@@ -179,6 +184,87 @@ class BufferedDatabaseTest {
             assertEquals(0, after.pinnedPages());
             assertTrue(after.misses() - before.misses() < heapPages);
         }
+    }
+
+    @Test void orderByMatchesInMemorySortIncludingOverflowText() throws IOException {
+        String text = "overflow ".repeat(800);
+        assertTrue(text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > PageStore.PAGE_SIZE);
+        Table table = new Table(
+                List.of(new Column("id", ColumnType.INTEGER), new Column("note", ColumnType.TEXT)),
+                List.of(new Row(List.of(2L, "b")),
+                        new Row(List.of(1L, text)),
+                        new Row(List.of(2L, "a")),
+                        new Row(List.of(NullValue.INSTANCE, "z")),
+                        new Row(List.of(3L, "c"))));
+        try (var memory = new Database(); var buffered = Database.temporary(1)) {
+            memory.addTable("data", table);
+            buffered.addTable("data", table);
+            for (String sql : List.of(
+                    "SELECT * FROM data ORDER BY id",
+                    "SELECT * FROM data ORDER BY id DESC, note ASC",
+                    "SELECT note FROM data WHERE id >= 2 ORDER BY id")) {
+                assertEquals(run(memory, sql), run(buffered, sql), sql);
+                assertEquals(0, buffered.bufferStatistics().orElseThrow().pinnedPages());
+            }
+            var projected = new SortPlan(
+                    new ProjectPlan(new ScanPlan("data"), List.of(new ColumnAst("note"))),
+                    List.of(new OrderByAst(new ColumnAst("note"), true)));
+            assertEquals(new SimpleEvaluator().evaluate(projected, memory),
+                    new SimpleEvaluator().evaluate(projected, buffered));
+            assertEquals(0, buffered.bufferStatistics().orElseThrow().pinnedPages());
+        }
+    }
+
+    @Test void orderByWritesTemporaryRunsAndUnpins() throws IOException {
+        String text = "overflow ".repeat(800);
+        assertTrue(text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > PageStore.PAGE_SIZE);
+        List<Row> rows = new ArrayList<>();
+        for (long i = 0; i < 500; i++) {
+            rows.add(new Row(List.of(499 - i, i == 250 ? text : "n" + (i % 3))));
+        }
+        rows.add(new Row(List.of(NullValue.INSTANCE, "tail")));
+        Table table = new Table(
+                List.of(new Column("id", ColumnType.INTEGER), new Column("note", ColumnType.TEXT)), rows);
+        Path file = directory.resolve("sort.db");
+        try (var memory = new Database(); var buffered = new Database(new FilePageStore(file), 1)) {
+            memory.addTable("data", table);
+            buffered.addTable("data", table);
+            assertTrue(Files.size(file) / PageStore.PAGE_SIZE > 1);
+            run(buffered, "SELECT id FROM data");
+            var before = buffered.bufferStatistics().orElseThrow();
+            assertEquals(0, before.pinnedPages());
+            String sql = "SELECT id, note FROM data ORDER BY id";
+            Table sorted = run(buffered, sql);
+            var after = buffered.bufferStatistics().orElseThrow();
+            assertEquals(run(memory, sql), sorted);
+            assertTrue(sorted.rows().stream().anyMatch(row -> text.equals(row.values().get(1))));
+            assertTrue(after.writes() > before.writes());
+            assertEquals(0, after.pinnedPages());
+            long size = Files.size(file);
+            assertEquals(sorted, run(buffered, sql));
+            assertEquals(size, Files.size(file));
+            assertEquals(run(memory, "SELECT note FROM data WHERE id >= 2 ORDER BY note"),
+                    run(buffered, "SELECT note FROM data WHERE id >= 2 ORDER BY note"));
+            assertEquals(0, buffered.bufferStatistics().orElseThrow().pinnedPages());
+        }
+    }
+
+    @Test void inMemoryDatabaseSortsWithoutAPageFile() {
+        Database database = new Database();
+        database.addTable("data", new Table(
+                List.of(new Column("id", ColumnType.INTEGER), new Column("note", ColumnType.TEXT)),
+                List.of(new Row(List.of(2L, "b")),
+                        new Row(List.of(NullValue.INSTANCE, "z")),
+                        new Row(List.of(2L, "a")),
+                        new Row(List.of(1L, "m")))));
+        assertTrue(database.bufferStatistics().isEmpty());
+        assertEquals(List.of(
+                        new Row(List.of(NullValue.INSTANCE, "z")),
+                        new Row(List.of(1L, "m")),
+                        new Row(List.of(2L, "a")),
+                        new Row(List.of(2L, "b"))),
+                run(database, "SELECT * FROM data ORDER BY id, note").rows());
+        assertTrue(database.bufferStatistics().isEmpty());
     }
 
     @Test void whereAndProjectionReturnAnOverflowText() throws IOException {

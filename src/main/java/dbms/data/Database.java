@@ -105,6 +105,38 @@ public final class Database implements AutoCloseable {
         return storage.scan(table.pages());
     }
 
+    /** A cursor over a temporary version from {@link #writeTemporary}. The caller closes it. */
+    public TablePages.Cursor cursor(TablePages.Reference reference) {
+        requireOpen();
+        if (storage == null) throw new IllegalStateException("Database is not page-backed");
+        return storage.scan(reference);
+    }
+
+    /** How many rows a sort run may hold: the rows that pack into {@code capacity} heap pages. */
+    public TablePages.RunBuffer runBuffer() {
+        requireOpen();
+        if (storage == null) throw new IllegalStateException("Database is not page-backed");
+        return storage.runBuffer();
+    }
+
+    /**
+     * Writes a table version that is not part of the catalog and is not logged.
+     * The caller {@linkplain #releaseTemporary releases} it.
+     */
+    public TablePages.Reference writeTemporary(Table table) {
+        requireOpen();
+        if (storage == null) throw new IllegalStateException("Database is not page-backed");
+        try { return storage.write(table); }
+        catch (IOException e) { throw new UncheckedIOException("Unable to write table pages", e); }
+    }
+
+    /** Recycles pages from {@link #writeTemporary}. Catalog versions are not released here. */
+    public void releaseTemporary(TablePages.Reference reference) {
+        requireOpen();
+        if (storage == null) throw new IllegalStateException("Database is not page-backed");
+        storage.release(reference);
+    }
+
     public boolean hasTable(String name) { requireOpen(); return tables.containsKey(name.toLowerCase()); }
 
     public List<String> tableNames() { requireOpen(); return List.copyOf(tables.keySet()); }

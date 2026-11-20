@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.HashSet;
 import java.util.Set;
@@ -34,7 +35,7 @@ public final class SimpleEvaluator implements Evaluator {
         return run(plan, database);
     }
 
-    /** Sort, group, distinct, join, index scan, and writes. A scan here is {@link Database#table}. */
+    /** Group, distinct, join, index scan, writes, and a sort that is not over a scan. A scan here is {@link Database#table}. */
     private Table run(Plan plan, Database database) {
         if (plan instanceof ExplainPlan explain) {
             return new Table(List.of(new Column("plan", ColumnType.TEXT)),
@@ -309,33 +310,128 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table sort(SortPlan plan, Database database) {
-        Table input = run(plan.input(), database);
+        if (database.bufferStatistics().isEmpty() || !sortsAScan(plan.input())) {
+            return sortRows(plan, run(plan.input(), database));
+        }
+        return sortScan(plan, database);
+    }
+
+    /** The list sort used when there are no pages, and when the input is not a scan. */
+    private Table sortRows(SortPlan plan, Table input) {
         List<Row> rows = new ArrayList<>(input.rows());
+        rows.sort(order(plan, input));
+        return new Table(input.schema(), rows);
+    }
 
-        rows.sort((left, right) -> {
-            for (OrderByAst orderBy : plan.orderBy()) {
-                Object leftValue = expressions.evaluate(orderBy.expression(), left, input);
-                Object rightValue = expressions.evaluate(orderBy.expression(), right, input);
+    /**
+     * Pulls a scan, or a filter or project over a scan, one row at a time.
+     * A run holds as many rows as fit on the buffer's heap pages. A larger input is written
+     * as sorted runs and merged by scanning those runs.
+     */
+    private Table sortScan(SortPlan plan, Database database) {
+        Source source = openScanPipeline(plan.input(), database);
+        List<TablePages.Reference> spilled = new ArrayList<>();
+        try {
+            Table shape = source.shape();
+            Comparator<Row> order = order(plan, shape);
+            TablePages.RunBuffer run = database.runBuffer();
+            for (Row row = source.next(); row != null; row = source.next()) {
+                if (run.add(row)) continue;
+                source.unpin();
+                spilled.add(writeRun(database, shape, run, order));
+                if (!run.add(row)) throw new IllegalStateException("A row does not fit in the sort buffer");
+            }
+            if (spilled.isEmpty()) return sortRows(plan, new Table(shape.schema(), run.drain()));
+            source.unpin();
+            spilled.add(writeRun(database, shape, run, order));
+            source.close();
+            return mergeRuns(database, shape, spilled, order);
+        } finally {
+            source.close();
+            for (TablePages.Reference reference : spilled) database.releaseTemporary(reference);
+        }
+    }
 
-                int comparison;
-                if (NullValue.isNull(leftValue) || NullValue.isNull(rightValue)) {
-                    if (NullValue.isNull(leftValue) && NullValue.isNull(rightValue)) {
-                        comparison = 0;
-                    } else {
-                        comparison = NullValue.isNull(leftValue) ? -1 : 1;
-                    }
-                } else {
-                    comparison = expressions.compare(leftValue, rightValue);
-                }
+    private TablePages.Reference writeRun(Database database, Table shape, TablePages.RunBuffer run,
+                                          Comparator<Row> order) {
+        List<Row> rows = run.drain();
+        rows.sort(order);
+        return database.writeTemporary(new Table(shape.schema(), rows));
+    }
 
-                if (comparison != 0) {
-                    return orderBy.ascending() ? comparison : -comparison;
+    /** One run at a time, so a one-page pool is never asked to pin two runs. Earlier runs win ties. */
+    private Table mergeRuns(Database database, Table shape, List<TablePages.Reference> runs, Comparator<Row> order) {
+        List<List<Row>> sorted = new ArrayList<>();
+        for (TablePages.Reference run : runs) {
+            List<Row> rows = new ArrayList<>();
+            try (TablePages.Cursor cursor = database.cursor(run)) {
+                while (cursor.advance()) rows.add(cursor.row());
+            } catch (IOException e) {
+                throw new UncheckedIOException("Unable to read table pages", e);
+            }
+            sorted.add(rows);
+        }
+        int[] next = new int[sorted.size()];
+        List<Row> out = new ArrayList<>();
+        while (true) {
+            int best = -1;
+            for (int i = 0; i < sorted.size(); i++) {
+                if (next[i] >= sorted.get(i).size()) continue;
+                if (best < 0 || order.compare(sorted.get(i).get(next[i]), sorted.get(best).get(next[best])) < 0) {
+                    best = i;
                 }
             }
-            return 0;
-        });
+            if (best < 0) break;
+            out.add(sorted.get(best).get(next[best]++));
+        }
+        return new Table(shape.schema(), out);
+    }
 
-        return new Table(input.schema(), rows);
+    private Comparator<Row> order(SortPlan plan, Table input) {
+        return (left, right) -> compareRows(plan, input, left, right);
+    }
+
+    private int compareRows(SortPlan plan, Table input, Row left, Row right) {
+        for (OrderByAst orderBy : plan.orderBy()) {
+            Object leftValue = expressions.evaluate(orderBy.expression(), left, input);
+            Object rightValue = expressions.evaluate(orderBy.expression(), right, input);
+
+            int comparison;
+            if (NullValue.isNull(leftValue) || NullValue.isNull(rightValue)) {
+                if (NullValue.isNull(leftValue) && NullValue.isNull(rightValue)) {
+                    comparison = 0;
+                } else {
+                    comparison = NullValue.isNull(leftValue) ? -1 : 1;
+                }
+            } else {
+                comparison = expressions.compare(leftValue, rightValue);
+            }
+
+            if (comparison != 0) {
+                return orderBy.ascending() ? comparison : -comparison;
+            }
+        }
+        return 0;
+    }
+
+    /** A scan, or filters and projects that sit directly on a scan. */
+    private static boolean sortsAScan(Plan plan) {
+        while (plan instanceof FilterPlan || plan instanceof ProjectPlan) {
+            plan = plan instanceof FilterPlan filter ? filter.input() : ((ProjectPlan) plan).input();
+        }
+        return plan instanceof ScanPlan;
+    }
+
+    private Source openScanPipeline(Plan plan, Database database) {
+        List<Plan> steps = new ArrayList<>();
+        while (plan instanceof FilterPlan || plan instanceof ProjectPlan) {
+            steps.add(plan);
+            plan = plan instanceof FilterPlan filter ? filter.input() : ((ProjectPlan) plan).input();
+        }
+        Collections.reverse(steps);
+        Source source = openScan((ScanPlan) plan, database);
+        for (Plan step : steps) source = wrap(step, source);
+        return source;
     }
 
     private Table project(ProjectPlan plan, Database database) {
@@ -416,6 +512,8 @@ public final class SimpleEvaluator implements Evaluator {
         /** The next row, or null when the input is exhausted. */
         Row next();
         @Override void close();
+        /** Drops a heap pin held across rows so a one-page pool can write a run. */
+        void unpin();
     }
 
     private static final class MemorySource implements Source {
@@ -436,6 +534,8 @@ public final class SimpleEvaluator implements Evaluator {
         }
 
         @Override public void close() { }
+
+        @Override public void unpin() { }
     }
 
     private static final class PageSource implements Source {
@@ -463,6 +563,8 @@ public final class SimpleEvaluator implements Evaluator {
             closed = true;
             cursor.close();
         }
+
+        @Override public void unpin() { cursor.unpin(); }
     }
 
     private final class FilterSource implements Source {
@@ -485,6 +587,8 @@ public final class SimpleEvaluator implements Evaluator {
         }
 
         @Override public void close() { input.close(); }
+
+        @Override public void unpin() { input.unpin(); }
     }
 
     private final class ProjectSource implements Source {
@@ -518,6 +622,8 @@ public final class SimpleEvaluator implements Evaluator {
         }
 
         @Override public void close() { input.close(); }
+
+        @Override public void unpin() { input.unpin(); }
     }
 
     private static final class LimitSource implements Source {
@@ -540,6 +646,8 @@ public final class SimpleEvaluator implements Evaluator {
         }
 
         @Override public void close() { input.close(); }
+
+        @Override public void unpin() { input.unpin(); }
     }
 
     private Column projectedColumn(ExpressionAst expression, Table input) {
