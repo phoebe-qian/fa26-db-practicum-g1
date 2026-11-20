@@ -57,13 +57,16 @@ public final class TablePages implements AutoCloseable {
 
     private final PageStore store;
     private final BufferPool pool;
+    private final int capacity;
     private final Set<Reference> versions = new HashSet<>();
     private final ArrayDeque<Long> freePages = new ArrayDeque<>();
     private boolean closed;
 
     /** Owns the supplied store. Close this adapter after its last use. */
     public TablePages(PageStore store, int capacity) {
+        if (capacity <= 0) throw new IllegalArgumentException("Buffer capacity must be positive");
         this.store = store;
+        this.capacity = capacity;
         pool = new BufferPool(store, capacity);
     }
 
@@ -122,6 +125,22 @@ public final class TablePages implements AutoCloseable {
         requireOpen();
         if (!versions.contains(reference)) throw new IllegalArgumentException("Table version has been released");
         return new Cursor(reference);
+    }
+
+    /**
+     * Drops a version installed by {@link #write} and recycles its pages.
+     * A catalog version still in use must not be released here.
+     */
+    public void release(Reference reference) {
+        requireOpen();
+        if (!versions.remove(reference)) throw new IllegalArgumentException("Table version has been released");
+        freePages.addAll(reference.pages());
+    }
+
+    /** Rows that fit in {@code capacity} heap pages, packed the same way {@link #write} packs them. */
+    public RunBuffer runBuffer() {
+        requireOpen();
+        return new RunBuffer(capacity);
     }
 
     /** Retain current and transaction-snapshot versions; recycle all other pages. */
@@ -491,6 +510,12 @@ public final class TablePages implements AutoCloseable {
             closed = true;
         }
 
+        /**
+         * Drops the heap pin without finishing the scan. Slot bytes already copied stay readable.
+         * The next heap page pins again. A one-page pool needs this free frame before it can write a run.
+         */
+        public void unpin() { release(); }
+
         /** Heap pages are a prefix of the version. The first overflow page ends the scan. */
         private boolean openNextHeap() throws IOException {
             release();
@@ -548,6 +573,50 @@ public final class TablePages implements AutoCloseable {
             throw new IOException("Slot is not one complete row");
         }
         return false;
+    }
+
+    /**
+     * Rows accepted only while {@link #write} would still pack them into the buffer's heap pages.
+     * Overflow pages are not counted; a text pointer stays on the heap page.
+     */
+    public final class RunBuffer {
+        private final int pageLimit;
+        private final List<Row> rows = new ArrayList<>();
+        private int pages;
+        private int used;
+
+        private RunBuffer(int pageLimit) { this.pageLimit = pageLimit; }
+
+        /** Adds the row when it still fits. A rejected row is not part of the run. */
+        public boolean add(Row row) {
+            int needed = SLOT_ENTRY + plan(row).encodedSize();
+            int nextPages;
+            int nextUsed;
+            if (rows.isEmpty()) {
+                nextPages = 1;
+                nextUsed = PageHeader.SIZE + DIRECTORY_PREFACE + needed;
+            } else if (used + needed > PageStore.PAGE_SIZE) {
+                nextPages = pages + 1;
+                nextUsed = PageHeader.SIZE + DIRECTORY_PREFACE + needed;
+            } else {
+                nextPages = pages;
+                nextUsed = used + needed;
+            }
+            if (nextPages > pageLimit) return false;
+            pages = nextPages;
+            used = nextUsed;
+            rows.add(row);
+            return true;
+        }
+
+        /** Copies the accepted rows and clears the run. */
+        public List<Row> drain() {
+            List<Row> copy = new ArrayList<>(rows);
+            rows.clear();
+            pages = 0;
+            used = 0;
+            return copy;
+        }
     }
 
     /** One row, with the texts that are pointers already chosen. Page ids are filled before the heap page is written. */
