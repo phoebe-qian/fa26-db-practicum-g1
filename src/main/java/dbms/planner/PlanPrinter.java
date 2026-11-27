@@ -262,7 +262,13 @@ public final class PlanPrinter {
     }
 
     private static void write(Plan plan, List<String> lines, Database database, boolean price) {
-        if (plan instanceof ScanPlan scan) {
+        if (plan instanceof dbms.planner.plan.SubqueriesPlan nested) {
+            write(nested.input(), lines, database, price);
+            for (Plan query : nested.queries().values()) {
+                lines.add("Subquery (evaluated for each outer row):");
+                write(query, lines, database, false);
+            }
+        } else if (plan instanceof ScanPlan scan) {
             add(lines, "Scan " + scan.tableName(), plan, database, price);
         } else if (plan instanceof IndexScanPlan scan) {
             add(lines, "IndexScan " + scan.tableName() + "." + scan.column() + " " + bounds(scan), plan, database, price);

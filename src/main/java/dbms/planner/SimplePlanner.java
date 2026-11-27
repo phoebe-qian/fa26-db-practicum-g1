@@ -71,6 +71,7 @@ public final class SimplePlanner implements Planner {
                     + ast.getClass().getSimpleName());
         }
 
+        if (SubqueryPlanner.needed(select)) return SubqueryPlanner.plan(select, database);
         if (database != null) {
             validateNames(select, database);
         }
