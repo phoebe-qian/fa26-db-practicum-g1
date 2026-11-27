@@ -72,6 +72,12 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - The terminal leaves an existing table in place. The window asks before replacing it
 - Export a table to CSV from the window or with `EXPORT <table> TO <csv-path>`
 - `CREATE TABLE name (col type, ...)` registers a new empty table
+- `PRIMARY KEY` rejects duplicate keys and NULL in any key column. Declare it inline (`id INT PRIMARY KEY`) or at table level (`PRIMARY KEY (a, b)`); one primary key per table
+- `FOREIGN KEY (pid) REFERENCES parents(id)` and inline `pid INT REFERENCES parents(id)` require a matching parent row. Composite and self-referencing keys and named table constraints are supported
+- Foreign keys must name all parent primary-key columns in their declared order, with matching column types; the parent table must already exist (or be the table being created). Referenced column lists are required
+- A foreign key with NULL in any component is allowed. Parent updates and deletes that would leave a missing reference fail
+- Constraints check the complete result of each statement immediately. A rejected statement keeps the previous rows; ROLLBACK restores rows and constraint definitions. Recovery logs preserve constraints
+- Cascading actions, explicit ON UPDATE/ON DELETE actions, deferred checks, standalone NOT NULL/UNIQUE/CHECK constraints, and ALTER TABLE constraints are not supported. Keys do not automatically create query indexes
 - Types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, and TEXT/VARCHAR
 - INSERT and UPDATE reject a value that does not match the column type
 - `CREATE INDEX name ON table (column)` stores the name and builds the ordered index immediately
@@ -210,7 +216,7 @@ SELECT name FROM people ORDER BY id;
 - Subqueries, grouping sets/ROLLUP, windows
 - UNION, arithmetic, LIKE/IN
 - DDL other than CREATE TABLE, CREATE INDEX, and DROP INDEX
-- CREATE TABLE extras: constraints, type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
+- CREATE TABLE extras other than the keys above: type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
 - Persistence other than `--recovery-log`, and `--recovery-log` in the window
 
 ## Sample datasets

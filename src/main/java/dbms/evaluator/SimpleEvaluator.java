@@ -575,7 +575,7 @@ public final class SimpleEvaluator implements Evaluator {
         List<Column> schema = plan.columns().stream()
                 .map(column -> new Column(column.name(), column.type())).toList();
         Table table = new Table(schema, List.of());
-        database.addTable(plan.tableName(), table);
+        database.addTable(plan.tableName(), table, plan.constraints());
         return table;
     }
 

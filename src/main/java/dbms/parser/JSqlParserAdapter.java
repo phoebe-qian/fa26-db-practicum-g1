@@ -25,6 +25,8 @@ import net.sf.jsqlparser.statement.create.table.ColDataType;
 import net.sf.jsqlparser.statement.create.table.ColumnDefinition;
 import net.sf.jsqlparser.statement.create.index.CreateIndex;
 import net.sf.jsqlparser.statement.create.table.CreateTable;
+import net.sf.jsqlparser.statement.create.table.ForeignKeyIndex;
+import dbms.data.TableConstraints;
 import net.sf.jsqlparser.statement.create.table.Index;
 import net.sf.jsqlparser.statement.drop.Drop;
 import net.sf.jsqlparser.statement.ExplainStatement;
@@ -390,14 +392,28 @@ public final class JSqlParserAdapter implements SqlParser {
     }
   
     private AstNode createTable(CreateTable create) {
-        if (create.isIfNotExists() || create.getSelect() != null || create.getIndexes() != null || create.getColumnDefinitions() == null) {
+        if (create.isIfNotExists() || create.getSelect() != null || create.getColumnDefinitions() == null) {
             throw unsupported("Only CREATE TABLE name (column type, ...) is supported");
         }
         List<ColumnDefinitionAst> columns = new ArrayList<>();
+        List<String> primary = new ArrayList<>();
+        List<TableConstraints.ForeignKey> foreign = new ArrayList<>();
         Set<String> names = new HashSet<>();
         for (ColumnDefinition definition : create.getColumnDefinitions()) {
-            if (definition.getColumnSpecs() != null && !definition.getColumnSpecs().isEmpty()) {
-                throw unsupported("Column constraints are not supported");
+            List<String> specs = definition.getColumnSpecs();
+            if (specs != null && !specs.isEmpty()) {
+                if (specs.size() == 2 && specs.get(0).equalsIgnoreCase("PRIMARY")
+                        && specs.get(1).equalsIgnoreCase("KEY")) {
+                    if (!primary.isEmpty()) throw unsupported("Only one primary key is allowed");
+                    primary.add(definition.getColumnName());
+                } else if (specs.get(0).equalsIgnoreCase("REFERENCES")) {
+                    // Reuse the table-constraint parser for the inline REFERENCES clause.
+                    String clause = String.join(" ", specs);
+                    CreateTableAst parsed = (CreateTableAst) parse("CREATE TABLE inline_key ("
+                            + definition.getColumnName() + " INT, FOREIGN KEY ("
+                            + definition.getColumnName() + ") " + clause + ")");
+                    foreign.addAll(parsed.constraints().foreignKeys());
+                } else throw unsupported("Unsupported column constraint");
             }
             ColDataType type = definition.getColDataType();
             if (type.getArgumentsStringList() != null) {
@@ -407,7 +423,28 @@ public final class JSqlParserAdapter implements SqlParser {
             if (!names.add(name.toLowerCase())) throw unsupported("Duplicate column: " + name);
             columns.add(new ColumnDefinitionAst(name, columnType(type.getDataType())));
         }
-        return new CreateTableAst(create.getTable().getName(), columns);
+        if (create.getIndexes() != null) {
+            for (Index index : create.getIndexes()) {
+                if (present(index.getIndexSpec()) || index.getUsing() != null
+                        || index.getColumns() == null || index.getColumns().stream()
+                        .anyMatch(column -> present(column.getParams()))) {
+                    throw unsupported("Unsupported key options");
+                }
+                if (index instanceof ForeignKeyIndex key) {
+                    if (key.getOnDeleteReferenceOption() != null || key.getOnUpdateReferenceOption() != null
+                            || key.getTable().getSchemaName() != null
+                            || key.getReferencedColumnNames() == null || key.getReferencedColumnNames().isEmpty()) {
+                        throw unsupported("Foreign key actions are not supported");
+                    }
+                    foreign.add(new TableConstraints.ForeignKey(key.getColumnsNames(),
+                            key.getTable().getName(), key.getReferencedColumnNames()));
+                } else if ("PRIMARY KEY".equalsIgnoreCase(index.getType())) {
+                    if (!primary.isEmpty()) throw unsupported("Only one primary key is allowed");
+                    primary.addAll(index.getColumnsNames());
+                } else throw unsupported("Only PRIMARY KEY and FOREIGN KEY constraints are supported");
+            }
+        }
+        return new CreateTableAst(create.getTable().getName(), columns, new TableConstraints(primary, foreign));
     }
 
     private AstNode createIndex(CreateIndex create) {
