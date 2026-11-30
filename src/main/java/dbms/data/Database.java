@@ -10,6 +10,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -61,6 +62,41 @@ public final class Database implements AutoCloseable {
     public Optional<BufferPool.Statistics> bufferStatistics() {
         requireOpen();
         return storage == null ? Optional.empty() : Optional.of(storage.statistics());
+    }
+
+    public int bufferCapacity() {
+        requireOpen();
+        if (storage == null) throw new IllegalStateException("Database is not page-backed");
+        return storage.capacity();
+    }
+
+    public int heapPages(Table table) {
+        requireOpen();
+        if (storage == null) throw new IllegalStateException("Database is not page-backed");
+        try { return storage.heapPages(table); }
+        catch (IOException e) { throw new UncheckedIOException("Unable to measure temporary run pages", e); }
+    }
+
+    public TablePages.Reference writeTemporary(Table table) {
+        requireOpen();
+        if (storage == null) throw new IllegalStateException("Database is not page-backed");
+        try { return storage.write(table); }
+        catch (IOException e) { throw new UncheckedIOException("Unable to write temporary run pages", e); }
+    }
+
+    public TablePages.Cursor cursor(TablePages.Reference reference) {
+        requireOpen();
+        if (storage == null) throw new IllegalStateException("Database is not page-backed");
+        return storage.scan(reference);
+    }
+
+    public void retainTemporary(Collection<TablePages.Reference> retained) {
+        requireOpen();
+        if (storage == null) return;
+        List<TablePages.Reference> keep = new ArrayList<>(retained);
+        tables.values().forEach(table -> keep.add(table.pages()));
+        if (snapshot != null) snapshot.values().forEach(table -> keep.add(table.pages()));
+        storage.retain(keep);
     }
 
     /**
