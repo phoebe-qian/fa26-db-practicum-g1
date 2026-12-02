@@ -124,6 +124,11 @@ public final class FilePageStore implements PageStore {
         }
     }
 
+    /** The number of pages currently in the file. */
+    public long pageCount() throws IOException {
+        return file.size() / PAGE_SIZE;
+    }
+
     @Override public void sync() throws IOException {
         file.force();
     }

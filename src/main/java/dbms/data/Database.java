@@ -7,6 +7,9 @@ import dbms.storage.TablePages;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -16,15 +19,54 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** The tables and indexes, the open transaction, and, after {@link #recover}, the durable log of committed changes. */
+import static java.nio.file.StandardOpenOption.CREATE;
+import static java.nio.file.StandardOpenOption.WRITE;
+
+/** The tables and indexes, the open transaction, and, after {@link #open}, the durable log of committed changes. */
 public final class Database implements AutoCloseable {
     /** What an index covers. Saved and logged instead of its tree, which can be rebuilt from the rows. */
     record IndexDefinition(String name, String tableName, String column, boolean unique) {}
     private record StoredTable(Table memory, TablePages.Reference pages) { }
 
+    /** Held for the whole session. A second open of the same log fails while this is held. */
+    private static final class SessionLock {
+        private final FileChannel channel;
+        private final FileLock lock;
+
+        private SessionLock(FileChannel channel, FileLock lock) {
+            this.channel = channel;
+            this.lock = lock;
+        }
+
+        static SessionLock acquire(Path log) throws IOException {
+            Path path = log.resolveSibling(log.getFileName().toString() + ".lock");
+            FileChannel channel = FileChannel.open(path, CREATE, WRITE);
+            try {
+                FileLock lock = channel.tryLock();
+                if (lock == null) throw new IOException(log + " is already open");
+                return new SessionLock(channel, lock);
+            } catch (OverlappingFileLockException e) {
+                channel.close();
+                throw new IOException(log + " is already open", e);
+            } catch (IOException e) {
+                channel.close();
+                throw e;
+            }
+        }
+
+        void release() throws IOException {
+            try {
+                lock.release();
+            } finally {
+                channel.close();
+            }
+        }
+    }
+
     private final Map<String, StoredTable> tables = new LinkedHashMap<>();
     private final TablePages storage;
     private Path temporaryFile;
+    private SessionLock sessionLock;
     private boolean closed;
     /** Index name and column, kept even when a later write rebuilds the tree. */
     private final Map<String, IndexDefinition> definitions = new LinkedHashMap<>();
@@ -38,6 +80,10 @@ public final class Database implements AutoCloseable {
     private long transactionId;
     /** Where committed changes are made durable; null for a database that lives only in memory. */
     private RecoveryManager recovery;
+    /** The last committed page lists. Clear and an open transaction do not replace these. */
+    private final Map<String, TablePages.Reference> durablePages = new LinkedHashMap<>();
+    private final Map<String, IndexDefinition> durableDefinitions = new LinkedHashMap<>();
+    private final List<CommitRecord> durableLog = new ArrayList<>();
 
     /** In-memory mode, retained for callers that supply immutable Table fixtures. */
     public Database() { storage = null; }
@@ -56,6 +102,34 @@ public final class Database implements AutoCloseable {
         } catch (IOException | RuntimeException e) {
             try { Files.deleteIfExists(path); } catch (IOException cleanup) { e.addSuppressed(cleanup); }
             throw e;
+        }
+    }
+
+    /** The page file that belongs to the recovery log at {@code logPath}. It survives the process. */
+    public static Path pageFile(Path logPath) {
+        return logPath.resolveSibling(logPath.getFileName().toString() + ".pages");
+    }
+
+    /**
+     * Opens the database stored at {@code logPath} and {@link #pageFile}. A second open of that log fails.
+     * Committed tables, rows, and index definitions are restored. Work that never committed is absent.
+     */
+    public static Database open(Path logPath, int capacity) throws IOException {
+        if (capacity <= 0) throw new IllegalArgumentException("Buffer capacity must be positive");
+        SessionLock lock = SessionLock.acquire(logPath);
+        try {
+            Database database = new Database(new FilePageStore(pageFile(logPath)), capacity);
+            database.sessionLock = lock;
+            lock = null;
+            try {
+                database.recover(logPath);
+                return database;
+            } catch (IOException | RuntimeException e) {
+                try { database.abandon(); } catch (IOException cleanup) { e.addSuppressed(cleanup); }
+                throw e;
+            }
+        } finally {
+            if (lock != null) lock.release();
         }
     }
 
@@ -96,29 +170,42 @@ public final class Database implements AutoCloseable {
         List<TablePages.Reference> keep = new ArrayList<>(retained);
         tables.values().forEach(table -> keep.add(table.pages()));
         if (snapshot != null) snapshot.values().forEach(table -> keep.add(table.pages()));
+        keep.addAll(durablePages.values());
         storage.retain(keep);
     }
 
     /**
-     * Rebuilds this database from the log at {@code logPath}, and from here on writes every committed change
-     * there before installing it. Work that never committed before the crash is gone.
+     * Rebuilds this database from the log at {@code logPath}. The page file is already open. Each committed page
+     * list is installed. A bad checksum on one of those pages fails recovery. Any other page is left unused.
      */
-    public void recover(Path logPath) throws IOException {
+    private void recover(Path logPath) throws IOException {
         requireOpen();
         RecoveryManager manager = new RecoveryManager(logPath);
         manager.recover(this::apply);
+        List<TablePages.Reference> committed = new ArrayList<>();
+        for (StoredTable table : tables.values()) committed.add(table.pages());
+        storage.install(committed);
         for (IndexDefinition definition : definitions.values()) {
             trees.put(definition.name().toLowerCase(),
                     tree(tables.get(definition.tableName().toLowerCase()), definition));
         }
         recovery = manager;
+        rememberDurableFromSession();
     }
 
     /** Adds a table under this name. Outside a transaction it is logged first. */
     public void addTable(String name, Table table) {
         requireOpen();
-        logSingleChange(Map.of(name.toLowerCase(), table), definitions);
-        tables.put(name.toLowerCase(), store(table));
+        String key = name.toLowerCase();
+        if (recovery == null || snapshot != null) {
+            tables.put(key, store(table));
+            reclaimPages();
+            return;
+        }
+        StoredTable stored = store(table);
+        publish(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(),
+                List.of(image(key, stored)), definitions.values()), Map.of(key, stored.pages()));
+        tables.put(key, stored);
         reclaimPages();
     }
 
@@ -170,9 +257,15 @@ public final class Database implements AutoCloseable {
     /**
      * Puts these tables back and drops every index, committed record, and open transaction.
      * Used by the window's Clear button to return to the tables loaded at startup.
+     * A database opened from a recovery log keeps its committed tables, rows, and indexes instead.
+     * An open transaction is rolled back. The page file and the log are left in place.
      */
     public void restore(Map<String, Table> launched) {
         requireOpen();
+        if (recovery != null) {
+            if (snapshot != null) rollback();
+            return;
+        }
         Map<String, StoredTable> restored = new LinkedHashMap<>();
         try {
             launched.forEach((name, table) -> restored.put(name, store(table)));
@@ -202,7 +295,10 @@ public final class Database implements AutoCloseable {
         Map<String, ColumnIndex> rebuilt;
         try {
             rebuilt = treesFor(key, stored);
-            logSingleChange(Map.of(key, table), definitions);
+            if (recovery != null && snapshot == null) {
+                publish(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(),
+                        List.of(image(key, stored)), definitions.values()), Map.of(key, stored.pages()));
+            }
         } catch (RuntimeException e) {
             reclaimPages();
             throw e;
@@ -238,7 +334,10 @@ public final class Database implements AutoCloseable {
         ColumnIndex tree = tree(table, definition);
         Map<String, IndexDefinition> withIndex = new LinkedHashMap<>(definitions);
         withIndex.put(key, definition);
-        logSingleChange(Map.of(), withIndex);
+        if (recovery != null && snapshot == null) {
+            publish(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(), List.of(), withIndex.values()),
+                    Map.of());
+        }
         definitions.put(key, definition);
         trees.put(key, tree);
     }
@@ -250,7 +349,10 @@ public final class Database implements AutoCloseable {
         if (definition == null) throw new IllegalArgumentException("Index \"" + name + "\" does not exist");
         Map<String, IndexDefinition> withoutIndex = new LinkedHashMap<>(definitions);
         withoutIndex.remove(name.toLowerCase());
-        logSingleChange(Map.of(), withoutIndex);
+        if (recovery != null && snapshot == null) {
+            publish(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(), List.of(), withoutIndex.values()),
+                    Map.of());
+        }
         definitions.remove(name.toLowerCase());
         trees.remove(name.toLowerCase());
         return definition.column();
@@ -275,17 +377,22 @@ public final class Database implements AutoCloseable {
     }
 
     /**
-     * Keeps the open transaction's changes and appends its record to the log. With a recovery log, the changes are
-     * durable first; if that write fails, the transaction stays open and nothing is committed.
+     * Keeps the open transaction's changes and appends its record to the log. With a recovery log, the changed
+     * pages are flushed and the log entry is durable before the commit is installed. If that write fails, the
+     * transaction stays open and nothing is committed.
      */
     public void commit() {
         requireTransaction("COMMIT");
         if (recovery != null) {
-            Map<String, Table> changed = new LinkedHashMap<>();
+            List<RecoveryManager.TableImage> changed = new ArrayList<>();
+            Map<String, TablePages.Reference> pages = new LinkedHashMap<>();
             for (Map.Entry<String, StoredTable> table : tables.entrySet()) {
-                if (snapshot.get(table.getKey()) != table.getValue()) changed.put(table.getKey(), load(table.getValue()));
+                if (snapshot.get(table.getKey()) != table.getValue()) {
+                    changed.add(image(table.getKey(), table.getValue()));
+                    pages.put(table.getKey(), table.getValue().pages());
+                }
             }
-            append(new RecoveryManager.Entry(transactionId, changes, changed, definitions.values()));
+            publish(new RecoveryManager.Entry(transactionId, changes, changed, definitions.values()), pages);
         }
         log.add(new CommitRecord(transactionId, changes));
         snapshot = null;
@@ -312,17 +419,44 @@ public final class Database implements AutoCloseable {
         reclaimPages();
     }
 
+    /**
+     * Rewrites the recovery log as one checkpoint of the committed tables, rows, indexes, and commit records.
+     * The previous log stays in place until the replacement is complete. Closing a persistent database does this.
+     */
+    public void checkpoint() throws IOException {
+        requireOpen();
+        if (recovery == null) throw new IllegalStateException("Database has no recovery log");
+        List<RecoveryManager.TableImage> images = new ArrayList<>();
+        for (Map.Entry<String, TablePages.Reference> table : durablePages.entrySet()) {
+            TablePages.Reference pages = table.getValue();
+            images.add(new RecoveryManager.TableImage(table.getKey(), pages.schema(), pages.rowCount(), pages.pages()));
+        }
+        recovery.checkpoint(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(), images,
+                durableDefinitions.values(), true, transactionId, durableLog));
+        reclaimPages();
+    }
+
     /** The committed records, oldest first. */
     public List<CommitRecord> log() { requireOpen(); return List.copyOf(log); }
 
-    /** Replays one logged change. The caller rebuilds the trees once all of them are in. */
+    /** Replays one logged change. The caller reads the pages once every entry is in. */
     private void apply(RecoveryManager.Entry entry) {
-        for (Map.Entry<String, Table> table : entry.tables().entrySet()) {
-            tables.put(table.getKey(), store(table.getValue()));
+        if (entry.checkpoint()) {
+            tables.clear();
+            log.clear();
+        }
+        for (RecoveryManager.TableImage image : entry.tables()) {
+            tables.put(image.name(), new StoredTable(null, new TablePages.Reference(
+                    image.schema(), image.rowCount(), 0, image.pages())));
         }
         definitions.clear();
         for (IndexDefinition definition : entry.indexes()) {
             definitions.put(definition.name().toLowerCase(), definition);
+        }
+        if (entry.checkpoint()) {
+            log.addAll(entry.history());
+            transactionId = entry.transactionCounter();
+            return;
         }
         if (entry.transactionId() != RecoveryManager.NO_TRANSACTION) {
             log.add(new CommitRecord(entry.transactionId(), entry.changes()));
@@ -330,10 +464,30 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    /** Logs a change made outside a transaction, which commits by itself. A transaction logs at COMMIT instead. */
-    private void logSingleChange(Map<String, Table> changed, Map<String, IndexDefinition> indexes) {
-        if (recovery == null || snapshot != null) return;
-        append(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(), changed, indexes.values()));
+    /** Flushes the pages named by {@code entry}, appends it, and records it as committed. The caller then installs it. */
+    private void publish(RecoveryManager.Entry entry, Map<String, TablePages.Reference> pages) {
+        syncPages();
+        append(entry);
+        for (RecoveryManager.TableImage image : entry.tables()) durablePages.put(image.name(), pages.get(image.name()));
+        durableDefinitions.clear();
+        for (IndexDefinition definition : entry.indexes()) {
+            durableDefinitions.put(definition.name().toLowerCase(), definition);
+        }
+        if (entry.transactionId() != RecoveryManager.NO_TRANSACTION) {
+            durableLog.add(new CommitRecord(entry.transactionId(), entry.changes()));
+        }
+    }
+
+    /** Copies the catalog recovery just installed. Those pages are the committed ones. */
+    private void rememberDurableFromSession() {
+        durablePages.clear();
+        for (Map.Entry<String, StoredTable> table : tables.entrySet()) {
+            durablePages.put(table.getKey(), table.getValue().pages());
+        }
+        durableDefinitions.clear();
+        durableDefinitions.putAll(definitions);
+        durableLog.clear();
+        durableLog.addAll(log);
     }
 
     /** Writes one entry to the recovery log, reporting a failed write as unchecked like other statement errors. */
@@ -343,6 +497,20 @@ public final class Database implements AutoCloseable {
         } catch (IOException e) {
             throw new UncheckedIOException("Could not write the recovery log: " + e.getMessage(), e);
         }
+    }
+
+    /** Forces every dirty page out before a log entry names it. */
+    private void syncPages() {
+        try {
+            storage.flush();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not flush table pages: " + e.getMessage(), e);
+        }
+    }
+
+    private static RecoveryManager.TableImage image(String name, StoredTable table) {
+        TablePages.Reference pages = table.pages();
+        return new RecoveryManager.TableImage(name, pages.schema(), pages.rowCount(), pages.pages());
     }
 
     private Optional<IndexDefinition> find(String tableName, String column) {
@@ -426,6 +594,7 @@ public final class Database implements AutoCloseable {
         List<TablePages.Reference> retained = new ArrayList<>();
         tables.values().forEach(table -> retained.add(table.pages()));
         if (snapshot != null) snapshot.values().forEach(table -> retained.add(table.pages()));
+        retained.addAll(durablePages.values());
         storage.retain(retained);
     }
 
@@ -433,15 +602,53 @@ public final class Database implements AutoCloseable {
         if (closed) throw new IllegalStateException("Database is closed");
     }
 
+    /**
+     * Drops this session the way a crash does: no checkpoint, and the page file stays. The lock is released so
+     * another session can recover what had already committed.
+     */
+    public void abandon() throws IOException {
+        if (closed) return;
+        finish(null);
+    }
+
     @Override public void close() throws IOException {
         if (closed) return;
-        if (storage != null) storage.close();
-        if (temporaryFile != null) Files.deleteIfExists(temporaryFile);
+        IOException failure = null;
+        try {
+            if (recovery != null) checkpoint();
+        } catch (IOException e) {
+            failure = e;
+        }
+        finish(failure);
+    }
+
+    /** Closes the store and releases the lock. A checkpoint, if any, has already been attempted. */
+    private void finish(IOException failure) throws IOException {
+        closed = true;
+        if (storage != null) {
+            try { storage.close(); }
+            catch (IOException e) { failure = add(failure, e); }
+        }
+        if (temporaryFile != null) {
+            try { Files.deleteIfExists(temporaryFile); }
+            catch (IOException e) { failure = add(failure, e); }
+        }
+        if (sessionLock != null) {
+            try { sessionLock.release(); }
+            catch (IOException e) { failure = add(failure, e); }
+            sessionLock = null;
+        }
         tables.clear();
         trees.clear();
         definitions.clear();
         snapshot = null;
         snapshotDefinitions = null;
-        closed = true;
+        if (failure != null) throw failure;
+    }
+
+    private static IOException add(IOException failure, IOException next) {
+        if (failure == null) return next;
+        failure.addSuppressed(next);
+        return failure;
     }
 }
