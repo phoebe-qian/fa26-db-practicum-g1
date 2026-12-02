@@ -280,8 +280,12 @@ final class PlanTreePanel extends JPanel {
     }
 
     static String label(Plan plan) {
-        if (plan instanceof ScanPlan scan) return scan.tableName();
         if (plan instanceof IndexScanPlan scan) return scan.tableName();
+
+        if (plan instanceof ScanPlan scan) {
+            return scan.alias().equalsIgnoreCase(scan.tableName())
+                    ? scan.tableName() : scan.tableName() + " " + scan.alias();
+        }
 
         if (plan instanceof JoinPlan join) {
             String method = switch (join.method()) {
@@ -303,7 +307,8 @@ final class PlanTreePanel extends JPanel {
 
     private static String describe(Plan plan) {
         String detail;
-        if (plan instanceof ScanPlan p) detail = "Table: " + p.tableName();
+        if (plan instanceof ScanPlan p) detail = "Table: " + p.tableName()
+            + (p.alias().equalsIgnoreCase(p.tableName()) ? "" : "\nAlias: " + p.alias());
         else if (plan instanceof JoinPlan p) detail = "Type: " + p.type()
                 + "\nCondition: " + p.condition()
                 + "\nImplementation: " + p.method()
