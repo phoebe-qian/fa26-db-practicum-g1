@@ -14,6 +14,7 @@ import dbms.parser.ast.ColumnAst;
 import dbms.parser.ast.ExplainAst;
 import dbms.parser.ast.ExpressionAst;
 import dbms.parser.ast.IsNullAst;
+import dbms.parser.ast.JoinAst;
 import dbms.parser.ast.JoinType;
 import dbms.parser.ast.LiteralAst;
 import dbms.parser.ast.NotExpressionAst;
@@ -40,6 +41,9 @@ import java.util.Set;
  * and a hash join. The weights mirror PostgreSQL, rescaled so a row costs 1.
  * An index can serve one AND-ed clause (equality, a range, or BETWEEN); the other clauses filter the
  * fetched rows. An equality returns rows / distinct values. An index probe is one comparison per tree level.
+ *
+ * Two names matter for a join input: the table name (storage and index lookups) and the binding, which is
+ * the alias or, with no alias, the table name (qualifiers and plan labels).
  */
 public final class CostBasedPlanner implements Planner {
     // PostgreSQL cpu_tuple_cost is 0.01. Rescaled to 1 so a scan of N rows costs N.
@@ -57,9 +61,10 @@ public final class CostBasedPlanner implements Planner {
     @Override public Plan plan(AstNode ast, Database database) {
         if (ast instanceof ExplainAst explain) return new ExplainPlan(plan(explain.query(), database));
         if (!(ast instanceof SelectAst select) || database == null) return scans.plan(ast, database);
-        scans.validateNames(select, database);
-        if (select.join().isPresent()) return scans.finish(select, planJoin(select, database));
-        return scans.finish(select, cheapest(accessPaths(select, database), database));
+        SelectAst resolved = scans.resolveAliases(select, database);
+        scans.validateNames(resolved, database);
+        if (resolved.join().isPresent()) return scans.finish(resolved, planJoin(resolved, database));
+        return scans.finish(resolved, cheapest(accessPaths(resolved, database), database));
     }
 
     /** Estimated cost of reading rows with a scan, an index scan, or a filter over either. */
@@ -86,6 +91,19 @@ public final class CostBasedPlanner implements Planner {
         if (scan.isEquality()) return tableRows / distinct;
         return tableRows * (scan.low() != null && scan.high() != null ? DEFAULT_RANGE_INEQ_SEL : DEFAULT_INEQ_SEL);
     }
+
+    /** The scan under a join input: the input itself, or the scan a filter sits on. */
+    private ScanPlan scanOf(Plan side) {
+        if (side instanceof ScanPlan scan) return scan;
+        if (side instanceof FilterPlan f && f.input() instanceof ScanPlan scan) return scan;
+        throw new IllegalArgumentException("Join inputs must be table scans or filters over table scans");
+    }
+
+    /** The stored table's name. Use for {@code database.table} and {@code database.index}. */
+    private String tableName(Plan side) { return scanOf(side).tableName(); }
+
+    /** The alias, or the table name when there is none. Use for qualifiers and plan labels. */
+    private String binding(Plan side) { return scanOf(side).alias(); }
 
     /** One comparison per btree level. A table of one row has no descent. */
     private static double indexProbe(double tableRows) {
@@ -191,15 +209,18 @@ public final class CostBasedPlanner implements Planner {
      * and hash join. A predicate that names both tables stays above the join.
      */
     private Plan planJoin(SelectAst select, Database database) {
-        String leftName = select.tableName();
-        String rightName = select.join().orElseThrow().tableName();
-        Table leftTable = database.table(leftName);
-        Table rightTable = database.table(rightName);
+        JoinAst joinAst = select.join().orElseThrow();
+        // Bindings: what qualifiers and labels use.
+        String leftName = select.tableAlias().orElse(select.tableName());
+        String rightName = joinAst.alias().orElse(joinAst.tableName());
+        // Real tables: what the database stores.
+        Table leftTable = database.table(select.tableName());
+        Table rightTable = database.table(joinAst.tableName());
         List<ExpressionAst> leftClauses = new ArrayList<>();
         List<ExpressionAst> rightClauses = new ArrayList<>();
         List<ExpressionAst> above = new ArrayList<>();
 
-        JoinType type = select.join().orElseThrow().joinType();
+        JoinType type = joinAst.joinType();
         // Push onto a side only when the other side is not preserved.
         boolean pushLeft = !type.preservesRight();
         boolean pushRight = !type.preservesLeft();
@@ -212,9 +233,9 @@ public final class CostBasedPlanner implements Planner {
                 else above.add(clause);
             }
         }
-        Plan left = sidePlan(leftName, leftClauses);
-        Plan right = sidePlan(rightName, rightClauses);
-        ExpressionAst condition = select.join().orElseThrow().condition();
+        Plan left = sidePlan(select.tableName(), select.tableAlias().orElse(null), leftClauses);
+        Plan right = sidePlan(joinAst.tableName(), joinAst.alias().orElse(null), rightClauses);
+        ExpressionAst condition = joinAst.condition();
         List<Priced> priced = pricedJoins(left, right, condition, type, database);
         Priced winner = cheapestJoin(priced);
         List<JoinCandidate> candidates = listed(priced).stream()
@@ -229,53 +250,49 @@ public final class CostBasedPlanner implements Planner {
         List<Priced> priced = pricedJoins(join.left(), join.right(), join.condition(), join.type(), database);
         Priced hash = cheaper(priced, JoinMethod.HASH);
         if (hash != null) {
-            String first = tableName(hash.readLeftFirst() ? join.right() : join.left());
-            String second = tableName(hash.readLeftFirst() ? join.left() : join.right());
+            String first = binding(hash.readLeftFirst() ? join.right() : join.left());
+            String second = binding(hash.readLeftFirst() ? join.left() : join.right());
             priced.add(new Priced(JoinMethod.HASH, !hash.readLeftFirst(),
                     "Hash join, build " + first + " then read " + second, hash.cost()));
         }
-        return priced.stream().map(p -> new JoinPlan(join.left(), join.right(), join.condition(), join.type(), 
+        return priced.stream().map(p -> new JoinPlan(join.left(), join.right(), join.condition(), join.type(),
                 p.method(), p.readLeftFirst(), List.of(new JoinCandidate(p.label(), p.cost(), true)))).toList();
     }
 
-    private String tableName(Plan side) {
-        if (side instanceof ScanPlan scan) return scan.tableName();
-        if (side instanceof FilterPlan filter && filter.input() instanceof ScanPlan scan) return scan.tableName();
-        throw new IllegalArgumentException("Join inputs must be table scans or filters over table scans");
-    }
-
     private List<Priced> pricedJoins(Plan left, Plan right, ExpressionAst condition, JoinType type, Database database) {
-        String leftName = tableName(left);
-        String rightName = tableName(right);
-        Table leftTable = database.table(leftName);
-        Table rightTable = database.table(rightName);
+        String leftName = binding(left);
+        String rightName = binding(right);
+        String leftStored = tableName(left);
+        String rightStored = tableName(right);
+        Table leftTable = database.table(leftStored);
+        Table rightTable = database.table(rightStored);
         BinaryExpressionAst comparison = (BinaryExpressionAst) condition;
         ColumnAst leftKey = keyFor(leftName, leftTable, rightTable, comparison);
         ColumnAst rightKey = keyFor(rightName, rightTable, leftTable, comparison);
         boolean equality = comparison.operator() == BinaryOperator.EQUAL && leftKey != null && rightKey != null;
 
         List<Priced> priced = new ArrayList<>();
-        priced.add(nestedLoop(left, right, true, leftName, rightName, type, database));
-        priced.add(nestedLoop(left, right, false, leftName, rightName, type, database));
+        priced.add(nestedLoop(left, right, true, type, database));
+        priced.add(nestedLoop(left, right, false, type, database));
         if (equality) {
-            if (database.index(rightName, rightKey.name()).isPresent()) {
-                priced.add(indexLoop(left, right, true, leftName, rightName, rightKey.name(), type, database));
+            if (database.index(rightStored, rightKey.name()).isPresent()) {
+                priced.add(indexLoop(left, right, true, rightKey.name(), type, database));
             }
-            if (database.index(leftName, leftKey.name()).isPresent()) {
-                priced.add(indexLoop(left, right, false, leftName, rightName, leftKey.name(), type, database));
+            if (database.index(leftStored, leftKey.name()).isPresent()) {
+                priced.add(indexLoop(left, right, false, leftKey.name(), type, database));
             }
-            priced.add(mergeJoin(left, right, leftName, rightName, leftKey.name(), rightKey.name(), type, database));
-            priced.add(hashJoin(left, right, leftName, rightName, type, database));
+            priced.add(mergeJoin(left, right, leftKey.name(), rightKey.name(), type, database));
+            priced.add(hashJoin(left, right, type, database));
         }
         return priced;
     }
 
-    private Plan sidePlan(String tableName, List<ExpressionAst> pushed) {
-        Plan scan = new ScanPlan(tableName);
+    private Plan sidePlan(String tableName, String alias, List<ExpressionAst> pushed) {
+        Plan scan = new ScanPlan(tableName, alias);
         return pushed.isEmpty() ? scan : new FilterPlan(scan, and(pushed));
     }
 
-    /** The table a clause belongs to, when every column it names is from that one table. */
+    /** The binding a clause belongs to, when every column it names is from that one table. */
     private String clauseSide(ExpressionAst clause, String leftName, Table left, String rightName, Table right) {
         Set<String> sides = new LinkedHashSet<>();
         for (ColumnAst column : columnsIn(clause)) {
@@ -330,42 +347,42 @@ public final class CostBasedPlanner implements Planner {
         }
     }
 
-    /** The comparison's column that belongs to {@code tableName}, when the other column belongs to the other table. */
-    private ColumnAst keyFor(String tableName, Table table, Table other, BinaryExpressionAst comparison) {
-        boolean leftBinds = comparison.left() instanceof ColumnAst left && binds(left, tableName, table, other);
-        boolean rightBinds = comparison.right() instanceof ColumnAst right && binds(right, tableName, table, other);
+    /** The comparison's column that belongs to the binding {@code bindingName}, when the other column belongs to the other table. */
+    private ColumnAst keyFor(String bindingName, Table table, Table other, BinaryExpressionAst comparison) {
+        boolean leftBinds = comparison.left() instanceof ColumnAst left && binds(left, bindingName, table, other);
+        boolean rightBinds = comparison.right() instanceof ColumnAst right && binds(right, bindingName, table, other);
         if (leftBinds && !rightBinds) return (ColumnAst) comparison.left();
         if (rightBinds && !leftBinds) return (ColumnAst) comparison.right();
         return null;
     }
 
-    private boolean binds(ColumnAst column, String tableName, Table table, Table other) {
-        if (column.table() != null) return column.table().equalsIgnoreCase(tableName);
+    private boolean binds(ColumnAst column, String bindingName, Table table, Table other) {
+        if (column.table() != null) return column.table().equalsIgnoreCase(bindingName);
         return hasColumn(table, column.name()) && !hasColumn(other, column.name());
     }
 
-    private Priced nestedLoop(Plan left, Plan right, boolean readLeftFirst, String leftName, String rightName,
-                              JoinType type, Database database) {
+    private Priced nestedLoop(Plan left, Plan right, boolean readLeftFirst, JoinType type, Database database) {
         Plan outer = readLeftFirst ? left : right;
         Plan inner = readLeftFirst ? right : left;
-        String outerName = readLeftFirst ? leftName : rightName;
-        String innerName = readLeftFirst ? rightName : leftName;
+        String outerName = binding(outer);
+        String innerName = binding(inner);
         double cost = cost(outer, database) + card(outer, database) * cost(inner, database);
-        if (type.preservesLeft()) cost += database.table(leftName).rows().size() * CPU_OPERATOR_COST;
-        if (type.preservesRight()) cost += database.table(rightName).rows().size() * CPU_OPERATOR_COST;
+        if (type.preservesLeft()) cost += database.table(tableName(left)).rows().size() * CPU_OPERATOR_COST;
+        if (type.preservesRight()) cost += database.table(tableName(right)).rows().size() * CPU_OPERATOR_COST;
         return new Priced(JoinMethod.NESTED_LOOP, readLeftFirst,
                 "Nested loop, read " + outerName + " then " + innerName, cost);
     }
 
     /** Inner side is the indexed table. {@code readLeftFirst} means the written left table is the outer. */
-    private Priced indexLoop(Plan left, Plan right, boolean readLeftFirst, String leftName, String rightName,
-                             String innerColumn, JoinType type,Database database) {
+    private Priced indexLoop(Plan left, Plan right, boolean readLeftFirst, String innerColumn, JoinType type,
+                             Database database) {
         Plan outer = readLeftFirst ? left : right;
         Plan inner = readLeftFirst ? right : left;
-        String outerName = readLeftFirst ? leftName : rightName;
-        String innerName = readLeftFirst ? rightName : leftName;
-        double tableRows = database.table(innerName).rows().size();
-        int distinct = database.index(innerName, innerColumn).orElseThrow().distinctValues();
+        String outerName = binding(outer);
+        String innerName = binding(inner);
+        String innerStored = tableName(inner);
+        double tableRows = database.table(innerStored).rows().size();
+        int distinct = database.index(innerStored, innerColumn).orElseThrow().distinctValues();
         double matches = distinct == 0 ? 0 : card(inner, database) / distinct;
         double perOuter = indexProbe(tableRows) + matches;
         if (inner instanceof FilterPlan) perOuter += matches * CPU_OPERATOR_COST;
@@ -380,20 +397,20 @@ public final class CostBasedPlanner implements Planner {
      * Both sides are read once, in join-key order. A side with an index on the key is already ordered.
      * Otherwise it is sorted, at {@code 0.25 * rows * log2(rows)}. Listed before hash, so a tie runs this.
      */
-    private Priced mergeJoin(Plan left, Plan right, String leftName, String rightName, String leftColumn,
-                             String rightColumn, JoinType type, Database database) {
+    private Priced mergeJoin(Plan left, Plan right, String leftColumn, String rightColumn, JoinType type,
+                             Database database) {
         double cost = cost(left, database) + cost(right, database)
-                + sortCost(left, leftName, leftColumn, database)
-                + sortCost(right, rightName, rightColumn, database)
+                + sortCost(left, leftColumn, database)
+                + sortCost(right, rightColumn, database)
                 + CPU_OPERATOR_COST * (card(left, database) + card(right, database));
-        if (type.preservesLeft()) cost += database.table(leftName).rows().size() * CPU_OPERATOR_COST;
-        if (type.preservesRight()) cost += database.table(rightName).rows().size() * CPU_OPERATOR_COST;
+        if (type.preservesLeft()) cost += database.table(tableName(left)).rows().size() * CPU_OPERATOR_COST;
+        if (type.preservesRight()) cost += database.table(tableName(right)).rows().size() * CPU_OPERATOR_COST;
         return new Priced(JoinMethod.MERGE, true,
-                "Merge join, " + leftName + " then " + rightName, cost);
+                "Merge join, " + binding(left) + " then " + binding(right), cost);
     }
 
-    private double sortCost(Plan side, String tableName, String column, Database database) {
-        if (database.index(tableName, column).isPresent()) return 0;
+    private double sortCost(Plan side, String column, Database database) {
+        if (database.index(tableName(side), column).isPresent()) return 0;
         return sortCost(card(side, database));
     }
 
@@ -404,41 +421,38 @@ public final class CostBasedPlanner implements Planner {
     }
 
     /** Builds on the smaller post-filter estimate. A tie builds the written left table. */
-    private Priced hashJoin(Plan left, Plan right, String leftName, String rightName, JoinType type,
-                            Database database) {
+    private Priced hashJoin(Plan left, Plan right, JoinType type, Database database) {
         boolean buildLeft = card(left, database) <= card(right, database);
         Plan build = buildLeft ? left : right;
         Plan probe = buildLeft ? right : left;
         double cost = cost(build, database) + cost(probe, database)
                 + CPU_OPERATOR_COST * (card(build, database) + card(probe, database));
-        if (type.preservesLeft()) cost += database.table(leftName).rows().size() * CPU_OPERATOR_COST;
-        if (type.preservesRight()) cost += database.table(rightName).rows().size() * CPU_OPERATOR_COST;
-        String buildName = buildLeft ? leftName : rightName;
-        String probeName = buildLeft ? rightName : leftName;
+        if (type.preservesLeft()) cost += database.table(tableName(left)).rows().size() * CPU_OPERATOR_COST;
+        if (type.preservesRight()) cost += database.table(tableName(right)).rows().size() * CPU_OPERATOR_COST;
         return new Priced(JoinMethod.HASH, buildLeft,
-                "Hash join, build " + buildName + " then read " + probeName, cost);
+                "Hash join, build " + binding(build) + " then read " + binding(probe), cost);
     }
 
     /** Estimated rows after a single-table filter. An index supplies distinct or range selectivity; otherwise the table size. */
     private double card(Plan side, Database database) {
-        ScanPlan scan = side instanceof ScanPlan plain ? plain : (ScanPlan) ((FilterPlan) side).input();
+        ScanPlan scan = scanOf(side);
         double rows = database.table(scan.tableName()).rows().size();
         if (!(side instanceof FilterPlan filter)) return rows;
-        return rows * selectivity(scan.tableName(), filter.predicate(), database);
+        return rows * selectivity(scan, filter.predicate(), database);
     }
 
-    private double selectivity(String tableName, ExpressionAst predicate, Database database) {
+    private double selectivity(ScanPlan scan, ExpressionAst predicate, Database database) {
         double selectivity = 1;
         for (ExpressionAst clause : clauses(predicate)) {
-            selectivity *= clauseSelectivity(tableName, clause, database);
+            selectivity *= clauseSelectivity(scan, clause, database);
         }
         return selectivity;
     }
 
-    private double clauseSelectivity(String tableName, ExpressionAst clause, Database database) {
+    private double clauseSelectivity(ScanPlan scan, ExpressionAst clause, Database database) {
         if (clause instanceof BetweenExpressionAst between && between.value() instanceof ColumnAst column
                 && between.low() instanceof LiteralAst low && between.high() instanceof LiteralAst high) {
-            Optional<ColumnIndex> index = indexed(tableName, column, database);
+            Optional<ColumnIndex> index = indexed(scan, column, database);
             if (index.isPresent() && index.get().supports(low.value()) && index.get().supports(high.value())) {
                 return DEFAULT_RANGE_INEQ_SEL;
             }
@@ -458,8 +472,7 @@ public final class CostBasedPlanner implements Planner {
         } else {
             return 1;
         }
-        if (column.table() != null && !column.table().equalsIgnoreCase(tableName)) return 1;
-        Optional<ColumnIndex> index = indexed(tableName, column, database);
+        Optional<ColumnIndex> index = indexed(scan, column, database);
         if (index.isEmpty() || !index.get().supports(literal)) return 1;
         if (operator == BinaryOperator.EQUAL) {
             int distinct = index.get().distinctValues();
@@ -469,9 +482,10 @@ public final class CostBasedPlanner implements Planner {
         return DEFAULT_INEQ_SEL;
     }
 
-    private Optional<ColumnIndex> indexed(String tableName, ColumnAst column, Database database) {
-        if (column.table() != null && !column.table().equalsIgnoreCase(tableName)) return Optional.empty();
-        return database.index(tableName, column.name());
+    /** A qualified column must use the scan's alias; the index is found by the real table name. */
+    private Optional<ColumnIndex> indexed(ScanPlan scan, ColumnAst column, Database database) {
+        if (column.table() != null && !column.table().equalsIgnoreCase(scan.alias())) return Optional.empty();
+        return database.index(scan.tableName(), column.name());
     }
 
     /** Estimated rows a join input produces. Package-visible for the plan printer. */

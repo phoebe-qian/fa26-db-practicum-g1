@@ -64,7 +64,10 @@ public final class PlanEditor {
             if (owner instanceof FilterPlan filter && (filter.input() instanceof ScanPlan || filter.input() instanceof IndexScanPlan)) {
                 ExpressionAst predicate = filter.input() instanceof IndexScanPlan scan
                         ? new BooleanExpressionAst(bounds(scan), BooleanOperator.AND, filter.predicate()) : filter.predicate();
-                List<Plan> paths = costs.accessPaths(tableName(filter.input()), predicate, database);
+                // accessPaths builds scans from the table name alone, so give them back this scan's alias.
+                String alias = filter.input() instanceof ScanPlan scan ? scan.alias() : tableName(filter.input());
+                List<Plan> paths = new ArrayList<>(costs.accessPaths(tableName(filter.input()), predicate, database)
+                        .stream().map(candidate -> withAlias(candidate, alias)).toList());
                 if (filter.input() instanceof IndexScanPlan) paths.add(0, owner);
                 int option = 0;
                 for (Plan path : paths) {
@@ -123,7 +126,8 @@ public final class PlanEditor {
             }
         }
         if (selected instanceof FilterPlan filter && parent instanceof JoinPlan join) {
-            String table = tableName(filter.input());
+            // Qualify bare column names with the input's binding (its alias, or its table name).
+            String table = binding(filter.input());
             ExpressionAst predicate = mapColumns(filter.predicate(), c ->
                     c.table() == null ? new ColumnAst(table, c.name()) : c);
             JoinPlan changed = join(join, join.left() == selected ? filter.input() : join.left(),
@@ -210,6 +214,7 @@ public final class PlanEditor {
         add(choices, label, replace(root, outer, changed), database);
     }
 
+    /** A projection that renames a column (an alias) is not a plain column pick, so it never commutes. */
     private boolean projectionCommutes(Plan outer, Plan inner, Database database) {
         ProjectPlan project = outer instanceof ProjectPlan p ? p : (ProjectPlan) inner;
         Plan other = outer == project ? inner : outer;
@@ -237,8 +242,8 @@ public final class PlanEditor {
     }
 
     private boolean belongsTo(ExpressionAst predicate, JoinPlan join, boolean left, Database database) {
-        Table l = shape(join.left(), database).qualifiedBy(tableName(join.left()));
-        Table r = shape(join.right(), database).qualifiedBy(tableName(join.right()));
+        Table l = shape(join.left(), database).qualifiedBy(binding(join.left()));
+        Table r = shape(join.right(), database).qualifiedBy(binding(join.right()));
         List<Column> columns = new ArrayList<>(l.schema());
         columns.addAll(r.schema());
         Table combined = new Table(columns, List.of());
@@ -315,8 +320,8 @@ public final class PlanEditor {
             boolean legal = costs.joinAlternatives(join, database).stream()
                     .anyMatch(p -> p.method() == join.method() && p.readLeftFirst() == join.readLeftFirst());
             if (!legal) throw new IllegalArgumentException("Join implementation is unavailable.");
-            List<Column> columns = new ArrayList<>(shape(join.left(), database).qualifiedBy(tableName(join.left())).schema());
-            columns.addAll(shape(join.right(), database).qualifiedBy(tableName(join.right())).schema());
+            List<Column> columns = new ArrayList<>(shape(join.left(), database).qualifiedBy(binding(join.left())).schema());
+            columns.addAll(shape(join.right(), database).qualifiedBy(binding(join.right())).schema());
             Table joined = new Table(columns, List.of());
             resolve(join.condition(), joined);
             return joined;
@@ -328,9 +333,7 @@ public final class PlanEditor {
             if (project.expressions().size() == 1 && project.expressions().get(0) instanceof ColumnAst c && c.name().equals("*")) return input;
             return new Table(project.expressions().stream().map(e -> {
                 resolve(e, input);
-                if (e instanceof ColumnAst c) return new Column(c.name(), input.schema().get(input.columnIndex(c.table(), c.name())).type());
-                if (e instanceof AggregateAst a) return new Column(a.displayName());
-                return new Column(String.valueOf(((LiteralAst) e).value()));
+                return projected(e, input);
             }).toList(), List.of());
         }
         if (plan instanceof GroupByPlan group) {
@@ -348,12 +351,23 @@ public final class PlanEditor {
         return input;
     }
 
+    /** The output column for one select item. An alias names the column and keeps the type of what it wraps. */
+    private Column projected(ExpressionAst e, Table input) {
+        if (e instanceof AliasAst alias) return new Column(alias.alias(), projected(alias.expression(), input).type());
+        if (e instanceof ColumnAst c) {
+            return new Column(c.name(), input.schema().get(input.columnIndex(c.table(), c.name())).type());
+        }
+        if (e instanceof AggregateAst a) return new Column(a.displayName());
+        return new Column(String.valueOf(((LiteralAst) e).value()));
+    }
+
     private void resolve(ExpressionAst expression, Table shape) {
         if (expression instanceof AggregateAst a) shape.columnIndex(a.columnName());
         else mapColumns(expression, c -> { shape.columnIndex(c.table(), c.name()); return c; });
     }
 
     private ExpressionAst mapColumns(ExpressionAst e, UnaryOperator<ColumnAst> map) {
+        if (e instanceof AliasAst a) return new AliasAst(mapColumns(a.expression(), map), a.alias());
         if (e instanceof ColumnAst c) return map.apply(c);
         if (e instanceof AggregateAst a) return map.apply(new ColumnAst(a.columnName()));
         if (e instanceof BinaryExpressionAst b) return new BinaryExpressionAst(mapColumns(b.left(), map), b.operator(), mapColumns(b.right(), map));
@@ -379,10 +393,28 @@ public final class PlanEditor {
         return plan instanceof FilterPlan filter && filter.input() instanceof IndexScanPlan scan ? scan : null;
     }
 
+    /** Puts {@code alias} on the scan under a sequential path. Index paths and other plans are returned as they are. */
+    private Plan withAlias(Plan path, String alias) {
+        if (path instanceof FilterPlan f && f.input() instanceof ScanPlan s) {
+            return new FilterPlan(new ScanPlan(s.tableName(), alias), f.predicate());
+        }
+        if (path instanceof ScanPlan s) return new ScanPlan(s.tableName(), alias);
+        return path;
+    }
+
+    /** The stored table's name. Use for database and index lookups. */
     private String tableName(Plan plan) {
         if (plan instanceof ScanPlan scan) return scan.tableName();
         if (plan instanceof IndexScanPlan scan) return scan.tableName();
         if (plan instanceof FilterPlan filter) return tableName(filter.input());
+        throw new IllegalArgumentException("Expected a single-table join input.");
+    }
+
+    /** The alias, or the table name when there is none. Use for column qualifiers. */
+    private String binding(Plan plan) {
+        if (plan instanceof ScanPlan scan) return scan.alias();
+        if (plan instanceof IndexScanPlan scan) return scan.tableName();
+        if (plan instanceof FilterPlan filter) return binding(filter.input());
         throw new IllegalArgumentException("Expected a single-table join input.");
     }
 

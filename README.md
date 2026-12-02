@@ -116,6 +116,13 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - HAVING filters groups
 - LIMIT n (the first n rows)
 - A clause this list does not name is an error
+- Column aliases: `expr [AS] alias` on columns, literals, and aggregates, such as `COUNT(*) AS total`. The alias is the result column name
+- ORDER BY and HAVING can reference a column alias, including an aggregate alias. GROUP BY can reference a non-aggregate alias; an aggregate alias there is an error
+- An alias reference is an error when two select items share that alias, or when the name is also a column and the alias stands for a different expression
+- Aliases are not visible in WHERE, join ON conditions, or aggregate arguments, and a qualified name such as `p.name` never refers to an alias
+- Table aliases: `FROM people [AS] p` and `JOIN orders [AS] o`. A qualified reference such as `p.name` uses the alias. Once a table has an alias, its original name is no longer a valid qualifier
+- A self-join works with distinct aliases: `FROM people employee JOIN people manager ON employee.manager_id = manager.id`. Duplicate aliases, a self-join without aliases, and unknown or ambiguous column references are errors
+- Aliases apply to SELECT only. INSERT, UPDATE, and DELETE still ignore a table alias. In the window, a filter cannot be swapped across a projection that renames columns
 
 **Plans**
 
