@@ -54,6 +54,7 @@ public final class TablePages implements AutoCloseable {
 
     private final PageStore store;
     private final BufferPool pool;
+    private final int capacity;
     private final Set<Reference> versions = new HashSet<>();
     private final ArrayDeque<Long> freePages = new ArrayDeque<>();
     private boolean closed;
@@ -62,6 +63,19 @@ public final class TablePages implements AutoCloseable {
     public TablePages(PageStore store, int capacity) {
         this.store = store;
         pool = new BufferPool(store, capacity);
+        this.capacity = capacity;
+    }
+
+    public int capacity() {
+        requireOpen();
+        return capacity;
+    }
+
+    public int heapPages(Table table) throws IOException {
+        requireOpen();
+        List<StoredRow> rows = new ArrayList<>(table.rows().size());
+        for (Row row : table.rows()) rows.add(plan(row));
+        return pack(rows).size();
     }
 
     public Reference write(Table table) throws IOException {
@@ -468,6 +482,11 @@ public final class TablePages implements AutoCloseable {
 
         /** The slot number of {@link #row} on {@link #page}. */
         public int slot() { return slot - 1; }
+
+        /** Releases the heap pin before an operation needs the full buffer pool. */
+        public void releaseHeap() {
+            release();
+        }
 
         /** The next row, or false when every heap page has been handed out. */
         public boolean advance() throws IOException {

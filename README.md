@@ -159,7 +159,8 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - Access is single-threaded. While the pool is active, page reads and writes go through it
 - The terminal and window store table rows through `TablePages`
 - A table may span pages. A heap page holds whole rows, and a text value that does not fit on an empty page is a pointer to overflow pages. NULLs, numbers, and UTF-8 text are stored
-- SQL reads those pages through the pool. A filter, a projection, and a limit directly on a scan pin one heap page at a time, follow an overflow pointer only while building that row, and build the result `Table` at the end. Sort, grouping, DISTINCT, joins, and writes still read the whole table first
+- SQL reads those pages through the pool. A filter, a projection, and a limit directly on a scan pin one heap page at a time, follow an overflow pointer only while building that row, and build the result `Table` at the end. GROUP BY, DISTINCT, joins, and writes still read the whole table first
+- ORDER BY can sort directly over a scan, filter, or projection. It uses the in-memory sort for memory-backed databases and sorted temporary runs for page-backed databases
 - On a page-backed table, an index entry is the key plus the heap page and slot of its row, found by walking the table's pages. An index lookup pins that page, decodes that slot, and unpins it, so running it reads only the heap pages of the matching rows, plus the overflow pages of a long text. Planning still reads the table to count its rows. An in-memory index keeps row numbers
 - A merge join that uses an index, and an index nested loop, fetch each row the index names by its page and slot
 - Index trees, schemas, query results, and the window's startup snapshot stay in memory
