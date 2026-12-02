@@ -102,7 +102,6 @@ class ParserPlannerTest {
         JSqlParserAdapter parser = new JSqlParserAdapter();
         for (String sql : List.of(
                 "SELECT DISTINCT ON (name) name FROM data",
-                "SELECT name AS n FROM data",
                 "SELECT * FROM data LIMIT 1 OFFSET 2",
                 "SELECT * FROM data LIMIT 2, 1",
                 "SELECT * FROM data LIMIT ALL",
@@ -117,6 +116,14 @@ class ParserPlannerTest {
             assertFalse(error.getMessage().startsWith("Invalid SQL"), sql);
         }
     }
+    
+    @Test void acceptsColumnAliases() {
+        JSqlParserAdapter parser = new JSqlParserAdapter();
+
+        assertDoesNotThrow(() -> parser.parse(
+                "SELECT name AS n FROM data"
+        ));
+        }
 
     @Test void parsesOrderByAscending() {
         SelectAst ast = assertInstanceOf(SelectAst.class,

@@ -219,10 +219,6 @@ class JoinTest {
             // Non-table right-hand side
             "SELECT * FROM people JOIN (SELECT * FROM orders) o ON people.id = o.id",
 
-            // Table aliases
-            "SELECT * FROM people p JOIN orders ON p.id = orders.person_id",
-            "SELECT * FROM people JOIN orders o ON people.id = o.person_id",
-
             // Self-joins
             "SELECT * FROM people JOIN people ON people.id = people.id",
 

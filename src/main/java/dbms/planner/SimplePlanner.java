@@ -273,12 +273,16 @@ public final class SimplePlanner implements Planner {
     private Table shape(SelectAst select, Database database) {
         Table shape = database.table(select.tableName());
         String left = select.tableAlias().orElse(select.tableName());
+
         if (select.join().isEmpty()) {
             return select.tableAlias().isPresent() ? shape.qualifiedBy(left) : shape;
         }
+
         JoinAst join = select.join().get();
         List<Column> schema = new ArrayList<>(shape.qualifiedBy(left).schema());
-        schema.addAll(database.table(join.tableName()).qualifiedBy(join.alias().orElse(join.tableName())).schema());
+        schema.addAll(database.table(join.tableName())
+                .qualifiedBy(join.alias().orElse(join.tableName())).schema());
+
         return new Table(schema, List.of());
     }
 
@@ -288,20 +292,40 @@ public final class SimplePlanner implements Planner {
                 : "tables \"" + left + "\" and \"" + select.join().get().alias().orElse(select.join().get().tableName()) + "\"";
     }
 
+    // void validateNames(SelectAst select, Database database) {
+    //     Table shape = shape(select, database);
+    //     String scope = scope(select);
+
+    //     if (select.join().isPresent()) {
+    //         JoinAst join = select.join().get();
+    //         Table right = database.table(join.tableName());
+    //         List<Column> schema = new ArrayList<>(shape.qualifiedBy(select.tableName()).schema());
+    //         schema.addAll(right.qualifiedBy(join.tableName()).schema());
+    //         shape = new Table(schema, List.of());     // schema only: used purely for name lookup
+    //         scope = "tables \"" + select.tableName() + "\" and \"" + join.tableName() + "\"";
+    //         validateColumns(join.condition(), shape, scope);
+    //     }
+      
+    //     for (ExpressionAst expression : select.groupBy()) {
+    //         validateColumns(expression, shape, scope);
+    //     }
+
+    //     if (select.having().isPresent()) {
+    //         validateColumns(select.having().get(), shape, scope);
+    //     }
+
+    //     for (ExpressionAst selection : select.selections()) validateColumns(selection, shape, scope);
+    //     if (select.where().isPresent()) validateColumns(select.where().get(), shape, scope);
+    //     for (OrderByAst order : select.orderBy()) validateColumns(order.expression(), shape, scope);
+    // }
     void validateNames(SelectAst select, Database database) {
         Table shape = shape(select, database);
         String scope = scope(select);
 
         if (select.join().isPresent()) {
-            JoinAst join = select.join().get();
-            Table right = database.table(join.tableName());
-            List<Column> schema = new ArrayList<>(shape.qualifiedBy(select.tableName()).schema());
-            schema.addAll(right.qualifiedBy(join.tableName()).schema());
-            shape = new Table(schema, List.of());     // schema only: used purely for name lookup
-            scope = "tables \"" + select.tableName() + "\" and \"" + join.tableName() + "\"";
-            validateColumns(join.condition(), shape, scope);
+            validateColumns(select.join().get().condition(), shape, scope);
         }
-      
+
         for (ExpressionAst expression : select.groupBy()) {
             validateColumns(expression, shape, scope);
         }
@@ -310,9 +334,17 @@ public final class SimplePlanner implements Planner {
             validateColumns(select.having().get(), shape, scope);
         }
 
-        for (ExpressionAst selection : select.selections()) validateColumns(selection, shape, scope);
-        if (select.where().isPresent()) validateColumns(select.where().get(), shape, scope);
-        for (OrderByAst order : select.orderBy()) validateColumns(order.expression(), shape, scope);
+        for (ExpressionAst selection : select.selections()) {
+            validateColumns(selection, shape, scope);
+        }
+
+        if (select.where().isPresent()) {
+            validateColumns(select.where().get(), shape, scope);
+        }
+
+        for (OrderByAst order : select.orderBy()) {
+            validateColumns(order.expression(), shape, scope);
+        }
     }
 
  
