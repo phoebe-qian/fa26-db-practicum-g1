@@ -977,7 +977,7 @@ public final class SimpleEvaluator implements Evaluator {
             Object key = outerRow.valueAt(outerKey);
             if (!NullValue.isNull(key)) {
                 for (RowAddress address : index.range(key, true, key, true)) {
-                    Row innerRow = database.row(innerName, address);
+                    Row innerRow = database.row(innerTable, address);
                     if (residual != null && !passes(residual, innerRow, innerRaw)) continue;
                     Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
                     if (matched(plan.condition(), combined, shape)) {
