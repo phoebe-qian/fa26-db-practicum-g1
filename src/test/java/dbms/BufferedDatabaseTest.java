@@ -49,6 +49,49 @@ class BufferedDatabaseTest {
         }
     }
 
+    @Test void orderBySpillsScanFilterAndProjectAndReadsOverflowText() throws IOException {
+        try (var memory = new Database(); var db = Database.temporary(1)) {
+            List<Row> rows = new ArrayList<>();
+            for (long i = 150; i >= 1; i--) {
+                rows.add(new Row(List.of(i, i % 2 == 0 ? "long-" + "x".repeat(300) : "y")));
+            }
+            Table table = new Table(List.of(
+                    new Column("id", ColumnType.INTEGER), new Column("text", ColumnType.TEXT)), rows);
+            memory.addTable("data", table);
+            db.addTable("data", table);
+
+            for (String sql : List.of(
+                    "SELECT * FROM data ORDER BY id",
+                    "SELECT text FROM data WHERE id >= 100 ORDER BY id",
+                    "SELECT id FROM data WHERE id >= 100 ORDER BY text, id")) {
+                assertEquals(run(memory, sql), run(db, sql), sql);
+                assertEquals(0, db.bufferStatistics().orElseThrow().pinnedPages());
+            }
+        }
+    }
+
+    @Test void capacityOneOrderByWritesRunsAndLeavesNoPins() throws IOException {
+        try (var db = Database.temporary(1)) {
+            db.addTable("data", largeTable("z".repeat(800)));
+            long writesBefore = db.bufferStatistics().orElseThrow().writes();
+            Table result = run(db, "SELECT id FROM data WHERE id >= 0 ORDER BY id");
+
+            assertEquals(150, result.rows().size());
+            assertEquals(0L, result.rows().get(0).values().get(0));
+            assertEquals(149L, result.rows().get(149).values().get(0));
+            assertTrue(db.bufferStatistics().orElseThrow().writes() > writesBefore);
+            assertEquals(0, db.bufferStatistics().orElseThrow().pinnedPages());
+        }
+    }
+
+    @Test void inMemoryDatabaseStillSortsInMemory() {
+        var db = new Database();
+        db.addTable("data", largeTable("text"));
+        Table result = run(db, "SELECT id FROM data ORDER BY id DESC");
+        assertEquals(149L, result.rows().get(0).values().get(0));
+        assertEquals(0L, result.rows().get(149).values().get(0));
+    }
+
     @Test void multiPageRowsUnicodeAndRuntimeTypesRoundTripThroughOneFrame() throws IOException {
         try (var db = Database.temporary(1)) {
             String text = "hello \u4e16\u754c \ud83d\ude00".repeat(2000);

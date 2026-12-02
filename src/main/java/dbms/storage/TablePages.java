@@ -25,8 +25,9 @@ import java.util.Set;
  * Immutable table versions encoded across cached pages. Metadata lives in the session's catalog.
  * A heap page holds whole rows. A text value that does not fit on an empty page is stored on
  * overflow pages. A write builds new pages. Superseded versions are recycled only after the catalog
- * releases them. {@link #read} still builds a whole {@code Table}. {@link #scan} yields one heap page
- * at a time for a filter, projection, or limit.
+ * releases them. {@link #read(Reference)} still builds a whole {@code Table}. {@link #scan} yields one heap page
+ * at a time for a filter, projection, or limit. {@link #read(Reference, long, int)} decodes the one slot an
+ * index entry names.
  */
 public final class TablePages implements AutoCloseable {
     public record Reference(List<Column> schema, int rowCount, int byteLength, List<Long> pages) {
@@ -53,6 +54,7 @@ public final class TablePages implements AutoCloseable {
 
     private final PageStore store;
     private final BufferPool pool;
+    private final int capacity;
     private final Set<Reference> versions = new HashSet<>();
     private final ArrayDeque<Long> freePages = new ArrayDeque<>();
     private boolean closed;
@@ -61,6 +63,19 @@ public final class TablePages implements AutoCloseable {
     public TablePages(PageStore store, int capacity) {
         this.store = store;
         pool = new BufferPool(store, capacity);
+        this.capacity = capacity;
+    }
+
+    public int capacity() {
+        requireOpen();
+        return capacity;
+    }
+
+    public int heapPages(Table table) throws IOException {
+        requireOpen();
+        List<StoredRow> rows = new ArrayList<>(table.rows().size());
+        for (Row row : table.rows()) rows.add(plan(row));
+        return pack(rows).size();
     }
 
     public Reference write(Table table) throws IOException {
@@ -108,6 +123,19 @@ public final class TablePages implements AutoCloseable {
         List<Row> rows = new ArrayList<>(slots.size());
         for (byte[] slot : slots) rows.add(decodeRow(slot, reference.schema().size()));
         return new Table(reference.schema(), rows);
+    }
+
+    /**
+     * The row in one slot of one heap page of a version the caller has not released. The heap page is
+     * pinned only while that slot is copied, so an overflow pointer is followed after it is unpinned.
+     */
+    public Row read(Reference reference, long page, int slot) throws IOException {
+        requireOpen();
+        byte[] bytes;
+        try (var handle = pool.fetchPage(page)) {
+            bytes = slotOf(handle.read(), slot);
+        }
+        return decodeRow(bytes, reference.schema().size());
     }
 
     /**
@@ -348,6 +376,25 @@ public final class TablePages implements AutoCloseable {
         return slots;
     }
 
+    /** The bytes of one slot, checked the way {@link #slotsOf} checks every slot. */
+    private static byte[] slotOf(ByteBuffer page, int slot) throws IOException {
+        if (page.getInt(PageHeader.SIZE) != HEAP) throw new IOException("Expected a heap page");
+        int count = page.getInt(PageHeader.SIZE + Integer.BYTES);
+        int maxSlots = (PageStore.PAGE_SIZE - PageHeader.SIZE - DIRECTORY_PREFACE) / SLOT_ENTRY;
+        if (count < 0 || count > maxSlots) throw new IOException("Invalid slot directory");
+        if (slot < 0 || slot >= count) throw new IOException("No slot " + slot + " on this heap page");
+        int entry = PageHeader.SIZE + DIRECTORY_PREFACE + slot * SLOT_ENTRY;
+        int offset = page.getInt(entry);
+        int length = page.getInt(entry + Integer.BYTES);
+        int packed = PageHeader.SIZE + DIRECTORY_PREFACE + count * SLOT_ENTRY;
+        if (length < 0 || offset < packed || (long) offset + length > PageStore.PAGE_SIZE) {
+            throw new IOException("Slot extends outside its page");
+        }
+        byte[] bytes = new byte[length];
+        page.get(offset, bytes);
+        return bytes;
+    }
+
     private static int kind(byte[] page) {
         return ByteBuffer.wrap(page).getInt(PageHeader.SIZE);
     }
@@ -429,6 +476,17 @@ public final class TablePages implements AutoCloseable {
         public List<Column> schema() { return reference.schema(); }
 
         public Row row() { return current; }
+
+        /** The heap page that holds {@link #row}. */
+        public long page() { return pinnedId; }
+
+        /** The slot number of {@link #row} on {@link #page}. */
+        public int slot() { return slot - 1; }
+
+        /** Releases the heap pin before an operation needs the full buffer pool. */
+        public void releaseHeap() {
+            release();
+        }
 
         /** The next row, or false when every heap page has been handed out. */
         public boolean advance() throws IOException {

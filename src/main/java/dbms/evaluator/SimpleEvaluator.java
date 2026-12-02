@@ -1,6 +1,7 @@
 package dbms.evaluator;
 
 import dbms.data.*;
+import dbms.parser.ast.AliasAst;
 import dbms.parser.ast.AssignmentAst;
 import dbms.parser.ast.BinaryExpressionAst;
 import dbms.parser.ast.ColumnAst;
@@ -163,12 +164,12 @@ public final class SimpleEvaluator implements Evaluator {
         return result;
     }
 
+    /** Reads only the rows the index names, one page and slot at a time. */
     private Table indexScan(IndexScanPlan plan, Database database) {
-        Table table = database.table(plan.tableName());
         List<Row> rows = database.index(plan.tableName(), plan.column()).orElseThrow()
                 .range(plan.low(), plan.lowInclusive(), plan.high(), plan.highInclusive())
-                .stream().map(table.rows()::get).toList();
-        return new Table(table.schema(), rows);
+                .stream().map(address -> database.row(plan.tableName(), address)).toList();
+        return new Table(database.schema(plan.tableName()), rows);
     }
 
     private Table filter(FilterPlan plan, Database database) {
@@ -212,7 +213,8 @@ public final class SimpleEvaluator implements Evaluator {
         List<Column> schema = new ArrayList<>();
         for (ExpressionAst expression : plan.groupBy()) {
             ColumnAst column = (ColumnAst) expression;
-            Column sourceColumn = input.schema().get(input.columnIndex(column.name()));
+            // Use the qualifier too, so a self-join can group by e.id or m.id.
+            Column sourceColumn = input.schema().get(input.columnIndex(column.table(), column.name()));
             schema.add(new Column(column.name(), sourceColumn.type()));
         }
         for (AggregateAst aggregate : plan.aggregates()) {
@@ -309,33 +311,108 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table sort(SortPlan plan, Database database) {
+        if (database.bufferStatistics().isEmpty()) {
+            Table input = run(plan.input(), database);
+            return sortRows(input, plan, input.rows());
+        }
+        if (scanOnlyChain(plan.input())) return externalSort(plan, database);
         Table input = run(plan.input(), database);
-        List<Row> rows = new ArrayList<>(input.rows());
+        return sortRows(input, plan, input.rows());
+    }
 
-        rows.sort((left, right) -> {
-            for (OrderByAst orderBy : plan.orderBy()) {
-                Object leftValue = expressions.evaluate(orderBy.expression(), left, input);
-                Object rightValue = expressions.evaluate(orderBy.expression(), right, input);
+    private Table sortRows(Table input, SortPlan plan, List<Row> rows) {
+        List<Row> sorted = new ArrayList<>(rows);
+        sorted.sort((left, right) -> compareRows(left, right, input, plan));
+        return new Table(input.schema(), sorted);
+    }
 
-                int comparison;
-                if (NullValue.isNull(leftValue) || NullValue.isNull(rightValue)) {
-                    if (NullValue.isNull(leftValue) && NullValue.isNull(rightValue)) {
-                        comparison = 0;
-                    } else {
-                        comparison = NullValue.isNull(leftValue) ? -1 : 1;
-                    }
-                } else {
-                    comparison = expressions.compare(leftValue, rightValue);
-                }
+    private int compareRows(Row left, Row right, Table input, SortPlan plan) {
+        for (OrderByAst orderBy : plan.orderBy()) {
+            Object leftValue = expressions.evaluate(orderBy.expression(), left, input);
+            Object rightValue = expressions.evaluate(orderBy.expression(), right, input);
+            int comparison;
+            if (NullValue.isNull(leftValue) || NullValue.isNull(rightValue)) {
+                if (NullValue.isNull(leftValue) && NullValue.isNull(rightValue)) comparison = 0;
+                else comparison = NullValue.isNull(leftValue) ? -1 : 1;
+            } else {
+                comparison = expressions.compare(leftValue, rightValue);
+            }
+            if (comparison != 0) return orderBy.ascending() ? comparison : -comparison;
+        }
+        return 0;
+    }
 
-                if (comparison != 0) {
-                    return orderBy.ascending() ? comparison : -comparison;
+    private static boolean scanOnlyChain(Plan plan) {
+        while (child(plan) != null) plan = child(plan);
+        return plan instanceof ScanPlan;
+    }
+
+    private Table externalSort(SortPlan plan, Database database) {
+        List<Plan> steps = new ArrayList<>();
+        Plan node = plan.input();
+        while (child(node) != null) {
+            steps.add(node);
+            node = child(node);
+        }
+        Collections.reverse(steps);
+        Source source = openScan((ScanPlan) node, database);
+        List<TablePages.Reference> runs = new ArrayList<>();
+        try {
+            for (Plan step : steps) source = wrap(step, source);
+            Table shape = source.shape();
+            List<Row> runRows = new ArrayList<>();
+            for (Row row = source.next(); row != null; row = source.next()) {
+                runRows.add(row);
+                Table candidate = new Table(shape.schema(), runRows);
+                if (database.heapPages(candidate) > database.bufferCapacity()) {
+                    Row overflow = runRows.remove(runRows.size() - 1);
+                    source.release();
+                    if (!runRows.isEmpty()) runs.add(writeRun(shape, runRows, plan, database));
+                    runRows.clear();
+                    runRows.add(overflow);
                 }
             }
-            return 0;
-        });
+            if (!runRows.isEmpty()) runs.add(writeRun(shape, runRows, plan, database));
+            return mergeRuns(shape, runs, plan, database);
+        } finally {
+            source.close();
+            database.retainTemporary(List.of());
+        }
+    }
 
-        return new Table(input.schema(), rows);
+    private TablePages.Reference writeRun(Table shape, List<Row> rows, SortPlan plan, Database database) {
+        Table sorted = sortRows(shape, plan, rows);
+        return database.writeTemporary(sorted);
+    }
+
+    private Table mergeRuns(Table shape, List<TablePages.Reference> runs, SortPlan plan, Database database) {
+        try {
+            List<Row> rows = new ArrayList<>();
+            for (TablePages.Reference run : runs) {
+                try (TablePages.Cursor cursor = database.cursor(run)) {
+                    boolean hasRight = cursor.advance();
+                    int leftIndex = 0;
+                    List<Row> merged = new ArrayList<>(rows.size());
+                    while (leftIndex < rows.size() && hasRight) {
+                        if (compareRows(rows.get(leftIndex), cursor.row(), shape, plan) <= 0) {
+                            merged.add(rows.get(leftIndex++));
+                        } else {
+                            merged.add(cursor.row());
+                            hasRight = cursor.advance();
+                        }
+                    }
+                    while (leftIndex < rows.size()) merged.add(rows.get(leftIndex++));
+                    while (hasRight) {
+                        merged.add(cursor.row());
+                        hasRight = cursor.advance();
+                    }
+                    rows = merged;
+                }
+            }
+            return new Table(shape.schema(), rows);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Unable to merge temporary sort runs", e);
+        }
     }
 
     private Table project(ProjectPlan plan, Database database) {
@@ -415,6 +492,7 @@ public final class SimpleEvaluator implements Evaluator {
         Table shape();
         /** The next row, or null when the input is exhausted. */
         Row next();
+        default void release() { }
         @Override void close();
     }
 
@@ -463,6 +541,8 @@ public final class SimpleEvaluator implements Evaluator {
             closed = true;
             cursor.close();
         }
+
+        @Override public void release() { cursor.releaseHeap(); }
     }
 
     private final class FilterSource implements Source {
@@ -485,6 +565,8 @@ public final class SimpleEvaluator implements Evaluator {
         }
 
         @Override public void close() { input.close(); }
+
+        @Override public void release() { input.release(); }
     }
 
     private final class ProjectSource implements Source {
@@ -518,6 +600,8 @@ public final class SimpleEvaluator implements Evaluator {
         }
 
         @Override public void close() { input.close(); }
+
+        @Override public void release() { input.release(); }
     }
 
     private static final class LimitSource implements Source {
@@ -542,7 +626,11 @@ public final class SimpleEvaluator implements Evaluator {
         @Override public void close() { input.close(); }
     }
 
+    /** The output column for one select item. An alias names the column and keeps the type of what it wraps. */
     private Column projectedColumn(ExpressionAst expression, Table input) {
+        if (expression instanceof AliasAst alias) {
+            return new Column(alias.alias(), projectedColumn(alias.expression(), input).type());
+        }
         if (expression instanceof ColumnAst column) {
             int index = input.columnIndex(column.table(), column.name());
             return new Column(column.name(), input.schema().get(index).type());
@@ -671,16 +759,19 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     private Table mergeJoin(JoinPlan plan, Database database) {
+        // Stored table names find the data and indexes. Aliases qualify the columns.
         String leftName = scannedTable(plan.left());
         String rightName = scannedTable(plan.right());
+        String leftAlias = scannedAlias(plan.left());
+        String rightAlias = scannedAlias(plan.right());
 
         Table leftRaw = database.table(leftName);
         Table rightRaw = database.table(rightName);
 
-        Table left = new Table(qualifiedNames(leftRaw, leftName),
-                mergeInput(plan.left(), leftName, leftRaw, rightRaw, plan.condition(), database));
-        Table right = new Table(qualifiedNames(rightRaw, rightName),
-                mergeInput(plan.right(), rightName, rightRaw, leftRaw, plan.condition(), database));
+        Table left = new Table(qualifiedNames(leftRaw, leftAlias),
+                mergeInput(plan.left(), leftName, leftAlias, leftRaw, rightRaw, plan.condition(), database));
+        Table right = new Table(qualifiedNames(rightRaw, rightAlias),
+                mergeInput(plan.right(), rightName, rightAlias, rightRaw, leftRaw, plan.condition(), database));
 
         Table shape = joinedShape(left.schema(), right.schema());
         resolve(plan.condition(), shape);
@@ -796,18 +887,22 @@ public final class SimpleEvaluator implements Evaluator {
         return new Table(shape.schema(), rows);
     }
 
-    /** Rows of one side in join-key order. An index supplies that order. Null keys sort last. */
-    private List<Row> mergeInput(Plan side, String tableName, Table raw, Table other,
+    /**
+     * Rows of one side in join-key order. An index supplies that order. Null keys sort last.
+     * {@code tableName} is the stored table (data and index); {@code alias} is its binding in the query.
+     */
+    private List<Row> mergeInput(Plan side, String tableName, String alias, Table raw, Table other,
                              ExpressionAst condition, Database database) {
-        String column = columnFor(tableName, raw, other, condition).name();
+        String column = columnFor(alias, raw, other, condition).name();
         List<Row> rows = new ArrayList<>();
 
         if (database.index(tableName, column).isPresent()) {
+            ColumnIndex index = database.index(tableName, column).orElseThrow();
             boolean[] included = new boolean[raw.rows().size()];
 
-            for (int position : database.index(tableName, column).orElseThrow().positionsInKeyOrder()) {
-                rows.add(raw.rows().get(position));
-                included[position] = true;
+            for (RowAddress address : index.addressesInKeyOrder()) {
+                rows.add(database.row(tableName, address));
+                included[index.rowNumber(address)] = true;
             }
 
             // Some indexes omit NULL keys. Add any rows not returned by the index.
@@ -835,7 +930,7 @@ public final class SimpleEvaluator implements Evaluator {
             ordered = new Table(ordered.schema(), keep(filter.predicate(), ordered));
         }
 
-        return ordered.qualifiedBy(tableName).rows();
+        return ordered.qualifiedBy(alias).rows();
     }
 
     private static int compareKeys(Object left, Object right) {
@@ -860,13 +955,14 @@ public final class SimpleEvaluator implements Evaluator {
         Plan outerPlan = plan.readLeftFirst() ? plan.left() : plan.right();
         Plan innerPlan = plan.readLeftFirst() ? plan.right() : plan.left();
         Table outer = qualify(outerPlan, database);
-        String innerName = scannedTable(innerPlan);
-        Table innerRaw = database.table(innerName);
+        String innerTable = scannedTable(innerPlan);   // stored table: data and index
+        String innerAlias = scannedAlias(innerPlan);   // binding: qualifier in the join condition
+        Table innerRaw = database.table(innerTable);
         Table outerRaw = database.table(scannedTable(outerPlan));
-        String column = columnFor(innerName, innerRaw, outerRaw, plan.condition()).name();
-        ColumnIndex index = database.index(innerName, column).orElseThrow();
+        String column = columnFor(innerAlias, innerRaw, outerRaw, plan.condition()).name();
+        ColumnIndex index = database.index(innerTable, column).orElseThrow();
         int outerKey = keyColumn(outer, plan.condition());
-        List<Column> innerSchema = qualifiedNames(innerRaw, innerName);
+        List<Column> innerSchema = qualifiedNames(innerRaw, innerAlias);
         List<Column> leftSchema = plan.readLeftFirst() ? outer.schema() : innerSchema;
         List<Column> rightSchema = plan.readLeftFirst() ? innerSchema : outer.schema();
         Table shape = joinedShape(leftSchema, rightSchema);
@@ -880,14 +976,14 @@ public final class SimpleEvaluator implements Evaluator {
             boolean outerMatched = false;
             Object key = outerRow.valueAt(outerKey);
             if (!NullValue.isNull(key)) {
-                for (int position : index.range(key, true, key, true)) {
-                    Row innerRow = innerRaw.rows().get(position);
+                for (RowAddress address : index.range(key, true, key, true)) {
+                    Row innerRow = database.row(innerTable, address);
                     if (residual != null && !passes(residual, innerRow, innerRaw)) continue;
                     Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
                     if (matched(plan.condition(), combined, shape)) {
                         rows.add(combined);
                         outerMatched = true;
-                        innerMatched[position] = true;
+                        innerMatched[index.rowNumber(address)] = true;
                     }
                 }
             }
@@ -904,9 +1000,9 @@ public final class SimpleEvaluator implements Evaluator {
     }
 
     /** Same rename as {@link Table#qualifiedBy}, without copying the rows. */
-    private static List<Column> qualifiedNames(Table table, String tableName) {
+    private static List<Column> qualifiedNames(Table table, String qualifier) {
         return table.schema().stream()
-                .map(column -> new Column(tableName + "." + column.name(), column.type())).toList();
+                .map(column -> new Column(qualifier + "." + column.name(), column.type())).toList();
     }
 
     private static Table joinedShape(List<Column> left, List<Column> right) {
@@ -955,15 +1051,16 @@ public final class SimpleEvaluator implements Evaluator {
         }
     }
 
-    private ColumnAst columnFor(String tableName, Table table, Table other, ExpressionAst condition) {
+    /** The condition's column that belongs to the binding {@code bindingName} (an alias, or the table name). */
+    private ColumnAst columnFor(String bindingName, Table table, Table other, ExpressionAst condition) {
         BinaryExpressionAst comparison = (BinaryExpressionAst) condition;
-        if (comparison.left() instanceof ColumnAst left && binds(left, tableName, table, other)) return left;
-        if (comparison.right() instanceof ColumnAst right && binds(right, tableName, table, other)) return right;
-        throw new IllegalArgumentException("Join column is not in table \"" + tableName + "\"");
+        if (comparison.left() instanceof ColumnAst left && binds(left, bindingName, table, other)) return left;
+        if (comparison.right() instanceof ColumnAst right && binds(right, bindingName, table, other)) return right;
+        throw new IllegalArgumentException("Join column is not in table \"" + bindingName + "\"");
     }
 
-    private boolean binds(ColumnAst column, String tableName, Table table, Table other) {
-        if (column.table() != null) return column.table().equalsIgnoreCase(tableName);
+    private boolean binds(ColumnAst column, String bindingName, Table table, Table other) {
+        if (column.table() != null) return column.table().equalsIgnoreCase(bindingName);
         return hasColumn(table, column.name()) && !hasColumn(other, column.name());
     }
 
@@ -976,17 +1073,26 @@ public final class SimpleEvaluator implements Evaluator {
         }
     }
 
+    /** Runs one join input and qualifies its columns with its alias (or table name when it has none). */
     private Table qualify(Plan side, Database database) {
         Table table = run(side, database);
-        String name = scannedTable(side);
+        String name = scannedAlias(side);
         return name == null ? table : table.qualifiedBy(name);
     }
 
-    /** Scan, index lookup, or a filter over either: the table whose columns get a qualifier. */
+    /** Scan, index lookup, or a filter over either: the stored table, for data and index lookups. */
     private static String scannedTable(Plan plan) {
         if (plan instanceof ScanPlan scan) return scan.tableName();
         if (plan instanceof IndexScanPlan scan) return scan.tableName();
         if (plan instanceof FilterPlan filter) return scannedTable(filter.input());
+        return null;
+    }
+
+    /** The same input's binding: its alias, or the table name when it has none. This qualifies its columns. */
+    private static String scannedAlias(Plan plan) {
+        if (plan instanceof ScanPlan scan) return scan.alias();
+        if (plan instanceof IndexScanPlan scan) return scan.tableName();
+        if (plan instanceof FilterPlan filter) return scannedAlias(filter.input());
         return null;
     }
 

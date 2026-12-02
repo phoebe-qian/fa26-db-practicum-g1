@@ -18,6 +18,7 @@ public final class ExpressionEvaluator {
             boolean isNullValue = NullValue.isNull(evaluate(isNull.operand(), row, input));
             return isNull.negated() ? !isNullValue : isNullValue;
         }
+        if (expression instanceof AliasAst alias) return evaluate(alias.expression(), row, input);
         if (expression instanceof BinaryExpressionAst binary) {
             Object left = evaluate(binary.left(), row, input);
             Object right = evaluate(binary.right(), row, input);

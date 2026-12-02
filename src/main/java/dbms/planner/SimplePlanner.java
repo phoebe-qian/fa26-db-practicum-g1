@@ -9,8 +9,10 @@ import dbms.planner.plan.*;
 
 import java.util.List;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 public final class SimplePlanner implements Planner {
@@ -71,9 +73,8 @@ public final class SimplePlanner implements Planner {
                     + ast.getClass().getSimpleName());
         }
 
-        if (database != null) {
-            validateNames(select, database);
-        }
+        select = resolveAliases(select, database);   // database may be null
+        if (database != null) validateNames(select, database);
         return finish(select, scanned(select));
     }
 
@@ -81,7 +82,8 @@ public final class SimplePlanner implements Planner {
         Plan plan = new ScanPlan(select.tableName());
         if (select.join().isPresent()) {
             JoinAst join = select.join().get();
-            plan = new JoinPlan(plan, new ScanPlan(join.tableName()), join.condition(), join.joinType());
+            plan = new JoinPlan(new ScanPlan(select.tableName(), select.tableAlias().orElse(null)),
+                    new ScanPlan(join.tableName(), join.alias().orElse(null)), join.condition(), join.joinType());
         }
 
         if (select.where().isPresent()) {
@@ -111,12 +113,13 @@ public final class SimplePlanner implements Planner {
             }
 
             for (ExpressionAst selection : select.selections()) {
-                if (!(selection instanceof ColumnAst || selection instanceof LiteralAst
-                        || selection instanceof AggregateAst)) {
+                ExpressionAst base = selection instanceof AliasAst a ? a.expression() : selection;
+                if (!(base instanceof ColumnAst || base instanceof LiteralAst
+                        || base instanceof AggregateAst)) {
                     throw new IllegalArgumentException(
                             "Grouped SELECT supports columns, literals, and aggregate functions only");
                 }
-                validateGroupedExpression(selection, groupColumns);
+                validateGroupedExpression(base, groupColumns);
             }
 
             select.having().ifPresent(expression -> validateGroupedExpression(expression, groupColumns));
@@ -143,6 +146,62 @@ public final class SimplePlanner implements Planner {
         if (select.limit().isPresent()) plan = new LimitPlan(plan, select.limit().get());
         return plan;
     }
+    SelectAst resolveAliases(SelectAst select, Database database) {
+        Map<String, List<ExpressionAst>> aliases = new LinkedHashMap<>();
+        for (ExpressionAst selection : select.selections()) {
+            if (selection instanceof AliasAst a) {
+                aliases.computeIfAbsent(a.alias().toLowerCase(Locale.ROOT), k -> new ArrayList<>()).add(a.expression());
+            }
+        }
+        if (aliases.isEmpty()) return select;
+        Table shape = database == null ? null : shape(select, database);
+        return new SelectAst(select.tableName(), select.selections(), select.join(), select.where(),
+                select.orderBy().stream()
+                        .map(o -> new OrderByAst(substitute(o.expression(), aliases, shape, false), o.ascending()))
+                        .toList(),
+                select.limit(), select.distinct(),
+                select.groupBy().stream().map(e -> substitute(e, aliases, shape, true)).toList(),
+                select.having().map(e -> substitute(e, aliases, shape, false)),
+                select.tableAlias());
+    }
+
+    private ExpressionAst substitute(ExpressionAst e, Map<String, List<ExpressionAst>> aliases,
+                                    Table shape, boolean inGroupBy) {
+        if (e instanceof ColumnAst c) {
+            if (c.table() != null || c.name().equals("*")) return c;            // p.x is never an alias
+            List<ExpressionAst> targets = aliases.get(c.name().toLowerCase(Locale.ROOT));
+            if (targets == null) return c;
+            if (targets.stream().distinct().count() > 1) {
+                throw new IllegalArgumentException("Ambiguous alias reference: " + c.name()
+                        + " names more than one select item");
+            }
+            ExpressionAst target = targets.get(0);
+            if (shape != null && namesColumn(shape, c.name())
+                    && !(target instanceof ColumnAst t && t.name().equalsIgnoreCase(c.name()))) {
+                throw new IllegalArgumentException("Ambiguous reference: " + c.name()
+                        + " is both a column and the alias of a different expression");
+            }
+            if (inGroupBy && containsAggregate(target)) {
+                throw new IllegalArgumentException("GROUP BY cannot reference aggregate alias " + c.name());
+            }
+            return target;
+        }
+        if (e instanceof BinaryExpressionAst b) return new BinaryExpressionAst(
+                substitute(b.left(), aliases, shape, inGroupBy), b.operator(), substitute(b.right(), aliases, shape, inGroupBy));
+        if (e instanceof BooleanExpressionAst b) return new BooleanExpressionAst(
+                substitute(b.left(), aliases, shape, inGroupBy), b.operator(), substitute(b.right(), aliases, shape, inGroupBy));
+        if (e instanceof NotExpressionAst n) return new NotExpressionAst(substitute(n.expression(), aliases, shape, inGroupBy));
+        if (e instanceof IsNullAst n) return new IsNullAst(substitute(n.operand(), aliases, shape, inGroupBy), n.negated());
+        if (e instanceof BetweenExpressionAst b) return new BetweenExpressionAst(
+                substitute(b.value(), aliases, shape, inGroupBy), substitute(b.low(), aliases, shape, inGroupBy),
+                substitute(b.high(), aliases, shape, inGroupBy));
+        return e; // literals and aggregates: aliases are not visible inside aggregate arguments
+    }
+
+    private boolean namesColumn(Table shape, String name) {
+        try { shape.columnIndex(null, name); return true; }
+        catch (IllegalArgumentException e) { return e.getMessage().startsWith("Ambiguous"); }
+    }
 
     private boolean containsAggregate(ExpressionAst expression) {
         if (expression instanceof AggregateAst) return true;
@@ -154,6 +213,7 @@ public final class SimplePlanner implements Planner {
         }
         if (expression instanceof NotExpressionAst not) return containsAggregate(not.expression());
         if (expression instanceof IsNullAst isNull) return containsAggregate(isNull.operand());
+        if (expression instanceof AliasAst a) return containsAggregate(a.expression());
         if (expression instanceof BetweenExpressionAst between) {
             return containsAggregate(between.value()) || containsAggregate(between.low())
                     || containsAggregate(between.high());
@@ -174,6 +234,8 @@ public final class SimplePlanner implements Planner {
             collectAggregates(not.expression(), aggregates);
         } else if (expression instanceof IsNullAst isNull) {
             collectAggregates(isNull.operand(), aggregates);
+        } else if (expression instanceof AliasAst a) {
+            collectAggregates(a.expression(), aggregates);
         } else if (expression instanceof BetweenExpressionAst between) {
             collectAggregates(between.value(), aggregates);
             collectAggregates(between.low(), aggregates);
@@ -199,6 +261,8 @@ public final class SimplePlanner implements Planner {
             validateGroupedExpression(not.expression(), groupColumns);
         } else if (expression instanceof IsNullAst isNull) {
             validateGroupedExpression(isNull.operand(), groupColumns);
+        } else if (expression instanceof AliasAst a) {
+            validateGroupedExpression(a.expression(), groupColumns);
         } else if (expression instanceof BetweenExpressionAst between) {
             validateGroupedExpression(between.value(), groupColumns);
             validateGroupedExpression(between.low(), groupColumns);
@@ -206,20 +270,62 @@ public final class SimplePlanner implements Planner {
         }
     }
 
-    void validateNames(SelectAst select, Database database) {
+    private Table shape(SelectAst select, Database database) {
         Table shape = database.table(select.tableName());
-        String scope = "table \"" + select.tableName() + "\"";
+        String left = select.tableAlias().orElse(select.tableName());
+
+        if (select.join().isEmpty()) {
+            return select.tableAlias().isPresent() ? shape.qualifiedBy(left) : shape;
+        }
+
+        JoinAst join = select.join().get();
+        List<Column> schema = new ArrayList<>(shape.qualifiedBy(left).schema());
+        schema.addAll(database.table(join.tableName())
+                .qualifiedBy(join.alias().orElse(join.tableName())).schema());
+
+        return new Table(schema, List.of());
+    }
+
+    private String scope(SelectAst select) {
+        String left = select.tableAlias().orElse(select.tableName());
+        return select.join().isEmpty() ? "table \"" + left + "\""
+                : "tables \"" + left + "\" and \"" + select.join().get().alias().orElse(select.join().get().tableName()) + "\"";
+    }
+
+    // void validateNames(SelectAst select, Database database) {
+    //     Table shape = shape(select, database);
+    //     String scope = scope(select);
+
+    //     if (select.join().isPresent()) {
+    //         JoinAst join = select.join().get();
+    //         Table right = database.table(join.tableName());
+    //         List<Column> schema = new ArrayList<>(shape.qualifiedBy(select.tableName()).schema());
+    //         schema.addAll(right.qualifiedBy(join.tableName()).schema());
+    //         shape = new Table(schema, List.of());     // schema only: used purely for name lookup
+    //         scope = "tables \"" + select.tableName() + "\" and \"" + join.tableName() + "\"";
+    //         validateColumns(join.condition(), shape, scope);
+    //     }
+      
+    //     for (ExpressionAst expression : select.groupBy()) {
+    //         validateColumns(expression, shape, scope);
+    //     }
+
+    //     if (select.having().isPresent()) {
+    //         validateColumns(select.having().get(), shape, scope);
+    //     }
+
+    //     for (ExpressionAst selection : select.selections()) validateColumns(selection, shape, scope);
+    //     if (select.where().isPresent()) validateColumns(select.where().get(), shape, scope);
+    //     for (OrderByAst order : select.orderBy()) validateColumns(order.expression(), shape, scope);
+    // }
+    void validateNames(SelectAst select, Database database) {
+        Table shape = shape(select, database);
+        String scope = scope(select);
 
         if (select.join().isPresent()) {
-            JoinAst join = select.join().get();
-            Table right = database.table(join.tableName());
-            List<Column> schema = new ArrayList<>(shape.qualifiedBy(select.tableName()).schema());
-            schema.addAll(right.qualifiedBy(join.tableName()).schema());
-            shape = new Table(schema, List.of());     // schema only: used purely for name lookup
-            scope = "tables \"" + select.tableName() + "\" and \"" + join.tableName() + "\"";
-            validateColumns(join.condition(), shape, scope);
+            validateColumns(select.join().get().condition(), shape, scope);
         }
-      
+
         for (ExpressionAst expression : select.groupBy()) {
             validateColumns(expression, shape, scope);
         }
@@ -228,9 +334,17 @@ public final class SimplePlanner implements Planner {
             validateColumns(select.having().get(), shape, scope);
         }
 
-        for (ExpressionAst selection : select.selections()) validateColumns(selection, shape, scope);
-        if (select.where().isPresent()) validateColumns(select.where().get(), shape, scope);
-        for (OrderByAst order : select.orderBy()) validateColumns(order.expression(), shape, scope);
+        for (ExpressionAst selection : select.selections()) {
+            validateColumns(selection, shape, scope);
+        }
+
+        if (select.where().isPresent()) {
+            validateColumns(select.where().get(), shape, scope);
+        }
+
+        for (OrderByAst order : select.orderBy()) {
+            validateColumns(order.expression(), shape, scope);
+        }
     }
 
  
@@ -271,6 +385,8 @@ public final class SimplePlanner implements Planner {
         } else if (expression instanceof IsNullAst isNull) {
             validateColumns(isNull.operand(), shape, scope);
 
+        } else if (expression instanceof AliasAst a) {
+            validateColumns(a.expression(), shape, scope);
         } else if (!(expression instanceof LiteralAst)) {
             throw new IllegalArgumentException(
                     "Unsupported expression: " + expression);

@@ -122,6 +122,13 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - HAVING filters groups
 - LIMIT n (the first n rows)
 - A clause this list does not name is an error
+- Column aliases: `expr [AS] alias` on columns, literals, and aggregates, such as `COUNT(*) AS total`. The alias is the result column name
+- ORDER BY and HAVING can reference a column alias, including an aggregate alias. GROUP BY can reference a non-aggregate alias; an aggregate alias there is an error
+- An alias reference is an error when two select items share that alias, or when the name is also a column and the alias stands for a different expression
+- Aliases are not visible in WHERE, join ON conditions, or aggregate arguments, and a qualified name such as `p.name` never refers to an alias
+- Table aliases: `FROM people [AS] p` and `JOIN orders [AS] o`. A qualified reference such as `p.name` uses the alias. Once a table has an alias, its original name is no longer a valid qualifier
+- A self-join works with distinct aliases: `FROM people employee JOIN people manager ON employee.manager_id = manager.id`. Duplicate aliases, a self-join without aliases, and unknown or ambiguous column references are errors
+- Aliases apply to SELECT only. INSERT, UPDATE, and DELETE still ignore a table alias. In the window, a filter cannot be swapped across a projection that renames columns
 
 **Plans**
 
@@ -165,11 +172,14 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - Access is single-threaded. While the pool is active, page reads and writes go through it
 - The terminal and window store table rows through `TablePages`
 - A table may span pages. A heap page holds whole rows, and a text value that does not fit on an empty page is a pointer to overflow pages. NULLs, numbers, and UTF-8 text are stored
-- SQL reads those pages through the pool. A filter, a projection, and a limit directly on a scan pin one heap page at a time, follow an overflow pointer only while building that row, and build the result `Table` at the end. Sort, grouping, DISTINCT, joins, index lookups, and writes still read the whole table first
+- SQL reads those pages through the pool. A filter, a projection, and a limit directly on a scan pin one heap page at a time, follow an overflow pointer only while building that row, and build the result `Table` at the end. GROUP BY, DISTINCT, joins, and writes still read the whole table first
+- ORDER BY can sort directly over a scan, filter, or projection. It uses the in-memory sort for memory-backed databases and sorted temporary runs for page-backed databases
+- On a page-backed table, an index entry is the key plus the heap page and slot of its row, found by walking the table's pages. An index lookup pins that page, decodes that slot, and unpins it, so running it reads only the heap pages of the matching rows, plus the overflow pages of a long text. Planning still reads the table to count its rows. An in-memory index keeps row numbers
+- A merge join that uses an index, and an index nested loop, fetch each row the index names by its page and slot
 - Index trees, schemas, query results, and the window's startup snapshot stay in memory
 - Pool capacity limits cached page bytes, not total process memory
 - A write creates a new table version. BEGIN keeps the previous page references
-- ROLLBACK restores those pages and rebuilds indexes
+- ROLLBACK restores those pages and rebuilds indexes from them, so each entry names the same page and slot as before BEGIN
 - Pages no longer needed by the catalog or the open transaction are recycled
 - COMMIT keeps the new version and the in-memory commit record
 - The page file is deleted when the session closes
