@@ -663,7 +663,7 @@ public final class SimpleEvaluator implements Evaluator {
         List<Column> schema = plan.columns().stream()
                 .map(column -> new Column(column.name(), column.type())).toList();
         Table table = new Table(schema, List.of());
-        database.addTable(plan.tableName(), table);
+        database.addTable(plan.tableName(), table, plan.constraints());
         return table;
     }
 
@@ -977,7 +977,7 @@ public final class SimpleEvaluator implements Evaluator {
             Object key = outerRow.valueAt(outerKey);
             if (!NullValue.isNull(key)) {
                 for (RowAddress address : index.range(key, true, key, true)) {
-                    Row innerRow = database.row(innerName, address);
+                    Row innerRow = database.row(innerTable, address);
                     if (residual != null && !passes(residual, innerRow, innerRaw)) continue;
                     Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
                     if (matched(plan.condition(), combined, shape)) {

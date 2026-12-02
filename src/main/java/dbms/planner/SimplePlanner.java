@@ -27,7 +27,7 @@ public final class SimplePlanner implements Planner {
         if (ast instanceof CreateTableAst create) {
             return new CreateTablePlan(
                     create.tableName(),
-                    create.columns());
+                    create.columns(), create.constraints());
         }
 
         if (ast instanceof CreateIndexAst create) {

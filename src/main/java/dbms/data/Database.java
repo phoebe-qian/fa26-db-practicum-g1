@@ -9,12 +9,15 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /** The tables and indexes, the open transaction, and, after {@link #recover}, the durable log of committed changes. */
 public final class Database implements AutoCloseable {
@@ -28,6 +31,8 @@ public final class Database implements AutoCloseable {
     private boolean closed;
     /** Index name and column, kept even when a later write rebuilds the tree. */
     private final Map<String, IndexDefinition> definitions = new LinkedHashMap<>();
+    private final Map<String, TableConstraints> constraints = new LinkedHashMap<>();
+    private Map<String, TableConstraints> snapshotConstraints;
     private final Map<String, ColumnIndex> trees = new LinkedHashMap<>();
     private final List<CommitRecord> log = new ArrayList<>();
     private final List<String> changes = new ArrayList<>();
@@ -116,9 +121,20 @@ public final class Database implements AutoCloseable {
 
     /** Adds a table under this name. Outside a transaction it is logged first. */
     public void addTable(String name, Table table) {
+        addTable(name, table, constraints.getOrDefault(name.toLowerCase(),
+                new TableConstraints(List.of(), List.of())));
+    }
+
+    public void addTable(String name, Table table, TableConstraints definition) {
         requireOpen();
-        logSingleChange(Map.of(name.toLowerCase(), table), definitions);
-        tables.put(name.toLowerCase(), store(table));
+        String key = name.toLowerCase();
+        Map<String, TableConstraints> candidate = new LinkedHashMap<>(constraints);
+        candidate.put(key, definition);
+        validateConstraints(key, table, candidate);
+        StoredTable stored = store(table);
+        logSingleChange(Map.of(key, table), definitions, candidate);
+        constraints.put(key, definition);
+        tables.put(name.toLowerCase(), stored);
         reclaimPages();
     }
 
@@ -182,12 +198,14 @@ public final class Database implements AutoCloseable {
         }
         tables.clear();
         tables.putAll(restored);
+        constraints.clear();
         definitions.clear();
         trees.clear();
         log.clear();
         changes.clear();
         snapshot = null;
         snapshotDefinitions = null;
+        snapshotConstraints = null;
         reclaimPages();
     }
 
@@ -198,6 +216,7 @@ public final class Database implements AutoCloseable {
     public void replaceTable(String name, Table table) {
         String key = name.toLowerCase();
         table(name);
+        validateConstraints(key, table, constraints);
         StoredTable stored = store(table);
         Map<String, ColumnIndex> rebuilt;
         try {
@@ -264,6 +283,7 @@ public final class Database implements AutoCloseable {
         }
         snapshot = new LinkedHashMap<>(tables);
         snapshotDefinitions = new LinkedHashMap<>(definitions);
+        snapshotConstraints = new LinkedHashMap<>(constraints);
         changes.clear();
         transactionId++;
     }
@@ -285,11 +305,12 @@ public final class Database implements AutoCloseable {
             for (Map.Entry<String, StoredTable> table : tables.entrySet()) {
                 if (snapshot.get(table.getKey()) != table.getValue()) changed.put(table.getKey(), load(table.getValue()));
             }
-            append(new RecoveryManager.Entry(transactionId, changes, changed, definitions.values()));
+            append(new RecoveryManager.Entry(transactionId, changes, changed, definitions.values(), constraints));
         }
         log.add(new CommitRecord(transactionId, changes));
         snapshot = null;
         snapshotDefinitions = null;
+        snapshotConstraints = null;
         reclaimPages();
     }
 
@@ -305,10 +326,13 @@ public final class Database implements AutoCloseable {
         tables.putAll(snapshot);
         definitions.clear();
         definitions.putAll(snapshotDefinitions);
+        constraints.clear();
+        constraints.putAll(snapshotConstraints);
         trees.clear();
         trees.putAll(rebuilt);
         snapshot = null;
         snapshotDefinitions = null;
+        snapshotConstraints = null;
         reclaimPages();
     }
 
@@ -320,6 +344,8 @@ public final class Database implements AutoCloseable {
         for (Map.Entry<String, Table> table : entry.tables().entrySet()) {
             tables.put(table.getKey(), store(table.getValue()));
         }
+        constraints.clear();
+        constraints.putAll(entry.constraints());
         definitions.clear();
         for (IndexDefinition definition : entry.indexes()) {
             definitions.put(definition.name().toLowerCase(), definition);
@@ -332,8 +358,13 @@ public final class Database implements AutoCloseable {
 
     /** Logs a change made outside a transaction, which commits by itself. A transaction logs at COMMIT instead. */
     private void logSingleChange(Map<String, Table> changed, Map<String, IndexDefinition> indexes) {
+        logSingleChange(changed, indexes, constraints);
+    }
+
+    private void logSingleChange(Map<String, Table> changed, Map<String, IndexDefinition> indexes,
+                                 Map<String, TableConstraints> candidate) {
         if (recovery == null || snapshot != null) return;
-        append(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(), changed, indexes.values()));
+        append(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(), changed, indexes.values(), candidate));
     }
 
     /** Writes one entry to the recovery log, reporting a failed write as unchecked like other statement errors. */
@@ -404,6 +435,74 @@ public final class Database implements AutoCloseable {
         return storage == null ? table.memory().schema() : table.pages().schema();
     }
 
+    /** Validate the complete prospective state before installing any rows or definitions. */
+    private void validateConstraints(String changedName, Table changed,
+                                     Map<String, TableConstraints> candidate) {
+        for (var entry : candidate.entrySet()) {
+            TableConstraints definition = entry.getValue();
+            boolean changedChild = entry.getKey().equals(changedName);
+            if (definition.primaryKey().isEmpty() && definition.foreignKeys().isEmpty()) continue;
+            if (!changedChild && definition.foreignKeys().stream()
+                    .noneMatch(foreign -> foreign.parentTable().equalsIgnoreCase(changedName))) continue;
+            Table child = changedChild ? changed : table(entry.getKey());
+            List<Integer> primary = positions(child, definition.primaryKey());
+            Set<List<Object>> keys = new HashSet<>();
+            if (changedChild && !primary.isEmpty()) {
+                for (Row row : child.rows()) {
+                    List<Object> key = key(row, primary);
+                    if (key.stream().anyMatch(NullValue::isNull) || !keys.add(key)) {
+                        throw new IllegalArgumentException("PRIMARY KEY rejects NULL or duplicate values");
+                    }
+                }
+            }
+            for (TableConstraints.ForeignKey foreign : definition.foreignKeys()) {
+                if (!changedChild && !foreign.parentTable().equalsIgnoreCase(changedName)) continue;
+                String parentName = foreign.parentTable().toLowerCase();
+                Table parent = parentName.equals(changedName) ? changed : table(parentName);
+                TableConstraints parentDefinition = candidate.get(parentName);
+                List<String> referenced = foreign.parentColumns();
+                if (parentDefinition == null || referenced.isEmpty()
+                        || !referenced.stream().map(String::toLowerCase).toList().equals(
+                        parentDefinition.primaryKey().stream().map(String::toLowerCase).toList())) {
+                    throw new IllegalArgumentException("FOREIGN KEY must reference the parent PRIMARY KEY");
+                }
+                List<Integer> local = positions(child, foreign.columns());
+                List<Integer> remote = positions(parent, referenced);
+                if (local.isEmpty() || local.size() != remote.size()) {
+                    throw new IllegalArgumentException("FOREIGN KEY column counts must match");
+                }
+                for (int i = 0; i < local.size(); i++) {
+                    if (child.schema().get(local.get(i)).type() != parent.schema().get(remote.get(i)).type()) {
+                        throw new IllegalArgumentException("FOREIGN KEY column types must match");
+                    }
+                }
+                Set<List<Object>> parents = new HashSet<>();
+                for (Row row : parent.rows()) parents.add(key(row, remote));
+                for (Row row : child.rows()) {
+                    List<Object> key = key(row, local);
+                    if (key.stream().noneMatch(NullValue::isNull) && !parents.contains(key)) {
+                        throw new IllegalArgumentException("FOREIGN KEY references a missing parent row");
+                    }
+                }
+            }
+        }
+    }
+
+    private static List<Integer> positions(Table table, List<String> columns) {
+        List<Integer> positions = columns.stream().map(table::columnIndex).toList();
+        if (new HashSet<>(positions).size() != positions.size()) {
+            throw new IllegalArgumentException("Repeated column in key");
+        }
+        return positions;
+    }
+
+    private static List<Object> key(Row row, List<Integer> positions) {
+        return positions.stream().map(position -> {
+            Object value = row.values().get(position);
+            return value instanceof Number ? (Object) new BigDecimal(value.toString()).stripTrailingZeros() : value;
+        }).toList();
+    }
+
     private void requireTransaction(String command) {
         requireOpen();
         if (snapshot == null) throw new IllegalArgumentException(command + " requires an open transaction");
@@ -438,10 +537,12 @@ public final class Database implements AutoCloseable {
         if (storage != null) storage.close();
         if (temporaryFile != null) Files.deleteIfExists(temporaryFile);
         tables.clear();
+        constraints.clear();
         trees.clear();
         definitions.clear();
         snapshot = null;
         snapshotDefinitions = null;
+        snapshotConstraints = null;
         closed = true;
     }
 }

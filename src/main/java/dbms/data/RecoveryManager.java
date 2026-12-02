@@ -38,7 +38,7 @@ final class RecoveryManager {
 
     /** One durable change: the tables it touched, every index definition after it, and its commit record's data. */
     record Entry(long transactionId, List<String> changes, Map<String, Table> tables,
-                 Collection<IndexDefinition> indexes) {}
+                 Collection<IndexDefinition> indexes, Map<String, TableConstraints> constraints) {}
 
     private final Path path;
     /** The bytes known to be good; anything past this is left over from a torn or failed write. */
@@ -147,6 +147,17 @@ final class RecoveryManager {
                 writeText(out, index.column());
                 out.writeBoolean(index.unique());
             }
+            out.writeInt(entry.constraints().size());
+            for (var definition : entry.constraints().entrySet()) {
+                writeText(out, definition.getKey());
+                writeColumns(out, definition.getValue().primaryKey());
+                out.writeInt(definition.getValue().foreignKeys().size());
+                for (var foreign : definition.getValue().foreignKeys()) {
+                    writeColumns(out, foreign.columns());
+                    writeText(out, foreign.parentTable());
+                    writeColumns(out, foreign.parentColumns());
+                }
+            }
         }
         return bytes.toByteArray();
     }
@@ -163,7 +174,31 @@ final class RecoveryManager {
         for (int i = in.readInt(); i > 0; i--) {
             indexes.add(new IndexDefinition(readText(in), readText(in), readText(in), in.readBoolean()));
         }
-        return new Entry(transactionId, changes, tables, indexes);
+        // Older entries end after the index definitions.
+        Map<String, TableConstraints> constraints = new LinkedHashMap<>();
+        if (in.available() > 0) {
+            for (int i = in.readInt(); i > 0; i--) {
+                String table = readText(in);
+                List<String> primary = readColumns(in);
+                List<TableConstraints.ForeignKey> foreign = new ArrayList<>();
+                for (int j = in.readInt(); j > 0; j--) {
+                    foreign.add(new TableConstraints.ForeignKey(readColumns(in), readText(in), readColumns(in)));
+                }
+                constraints.put(table, new TableConstraints(primary, foreign));
+            }
+        }
+        return new Entry(transactionId, changes, tables, indexes, constraints);
+    }
+
+    private static void writeColumns(DataOutputStream out, List<String> columns) throws IOException {
+        out.writeInt(columns.size());
+        for (String column : columns) writeText(out, column);
+    }
+
+    private static List<String> readColumns(DataInputStream in) throws IOException {
+        List<String> columns = new ArrayList<>();
+        for (int i = in.readInt(); i > 0; i--) columns.add(readText(in));
+        return columns;
     }
 
     /** Writes a table's schema and then its rows. */
