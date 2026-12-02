@@ -299,7 +299,7 @@ class RecoveryTest {
 
         ColumnIndex tree = recovered(log).index("people", "name").orElseThrow();
 
-        assertEquals(List.of(1), tree.range("Lin", true, "Lin", true));
+        assertEquals(List.of(new RowAddress(RowAddress.NO_PAGE, 1)), tree.range("Lin", true, "Lin", true));
     }
 
     /** An index written with other letter cases than its table and its name is still found after recovery. */

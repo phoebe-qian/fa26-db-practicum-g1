@@ -163,12 +163,12 @@ public final class SimpleEvaluator implements Evaluator {
         return result;
     }
 
+    /** Reads only the rows the index names, one page and slot at a time. */
     private Table indexScan(IndexScanPlan plan, Database database) {
-        Table table = database.table(plan.tableName());
         List<Row> rows = database.index(plan.tableName(), plan.column()).orElseThrow()
                 .range(plan.low(), plan.lowInclusive(), plan.high(), plan.highInclusive())
-                .stream().map(table.rows()::get).toList();
-        return new Table(table.schema(), rows);
+                .stream().map(address -> database.row(plan.tableName(), address)).toList();
+        return new Table(database.schema(plan.tableName()), rows);
     }
 
     private Table filter(FilterPlan plan, Database database) {
@@ -885,11 +885,12 @@ public final class SimpleEvaluator implements Evaluator {
         List<Row> rows = new ArrayList<>();
 
         if (database.index(tableName, column).isPresent()) {
+            ColumnIndex index = database.index(tableName, column).orElseThrow();
             boolean[] included = new boolean[raw.rows().size()];
 
-            for (int position : database.index(tableName, column).orElseThrow().positionsInKeyOrder()) {
-                rows.add(raw.rows().get(position));
-                included[position] = true;
+            for (RowAddress address : index.addressesInKeyOrder()) {
+                rows.add(database.row(tableName, address));
+                included[index.rowNumber(address)] = true;
             }
 
             // Some indexes omit NULL keys. Add any rows not returned by the index.
@@ -962,14 +963,14 @@ public final class SimpleEvaluator implements Evaluator {
             boolean outerMatched = false;
             Object key = outerRow.valueAt(outerKey);
             if (!NullValue.isNull(key)) {
-                for (int position : index.range(key, true, key, true)) {
-                    Row innerRow = innerRaw.rows().get(position);
+                for (RowAddress address : index.range(key, true, key, true)) {
+                    Row innerRow = database.row(innerName, address);
                     if (residual != null && !passes(residual, innerRow, innerRaw)) continue;
                     Row combined = written(plan.readLeftFirst(), outerRow, innerRow);
                     if (matched(plan.condition(), combined, shape)) {
                         rows.add(combined);
                         outerMatched = true;
-                        innerMatched[position] = true;
+                        innerMatched[index.rowNumber(address)] = true;
                     }
                 }
             }
