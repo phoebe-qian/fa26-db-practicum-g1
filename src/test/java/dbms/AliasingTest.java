@@ -16,7 +16,7 @@ class AliasingTest {
     private static Table run(Database database, String sql) {
         var ast = new JSqlParserAdapter().parse(sql);
         return new SimpleEvaluator().evaluate(
-                new SimplePlanner().plan(ast), database);
+                new SimplePlanner().plan(ast, database), database);
     }
 
     private static Database seeded() {
@@ -167,10 +167,10 @@ class AliasingTest {
         ), result.rows());
     }
 
-    @Test void duplicateColumnAliasesAreRejected() {
+    @Test void ambiguousColumnAliasReferencesAreRejected() {
         assertThrows(IllegalArgumentException.class,
                 () -> run(seeded(),
-                        "SELECT name AS x, id AS x FROM people"));
+                        "SELECT name AS x, id AS x FROM people ORDER BY x"));
     }
 
     @Test void aliasesAreNotAvailableInWhere() {
