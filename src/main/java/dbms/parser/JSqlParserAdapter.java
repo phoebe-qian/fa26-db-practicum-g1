@@ -11,6 +11,7 @@ import net.sf.jsqlparser.expression.LongValue;
 import net.sf.jsqlparser.expression.NotExpression;
 import net.sf.jsqlparser.expression.NullValue;
 import net.sf.jsqlparser.expression.StringValue;
+import net.sf.jsqlparser.expression.Alias;
 import net.sf.jsqlparser.expression.operators.conditional.AndExpression;
 import net.sf.jsqlparser.expression.operators.conditional.OrExpression;
 import net.sf.jsqlparser.expression.operators.relational.*;
@@ -115,7 +116,6 @@ public final class JSqlParserAdapter implements SqlParser {
                     && !plain.getGroupBy().getGroupingSets().isEmpty()))) {
                 throw unsupported("GROUPING SETS and ROLLUP are not supported");
             }
-            reject(table.getAlias() != null, "Table aliases");
             Optional<JoinAst> join = plain.getJoins() == null
                     ? Optional.empty() : Optional.of(joinOf(table, plain.getJoins()));
             if (explain && (plain.getOrderByElements() != null || plain.getLimit() != null)) {
@@ -129,14 +129,13 @@ public final class JSqlParserAdapter implements SqlParser {
             }
             List<ExpressionAst> selections = new ArrayList<>();
             for (SelectItem<?> item : plain.getSelectItems()) {
-                if (item.getAlias() != null) {
-                    throw unsupported("Select-item aliases are not supported");
-                }
                 Expression expression = item.getExpression();
                 if (join.isPresent() && expression instanceof AllTableColumns) {
                     throw unsupported("table.* is not supported in joins");
                 }
-                selections.add(expression instanceof AllColumns ? new ColumnAst("*") : expression(expression));
+                ExpressionAst selection = expression instanceof AllColumns ? new ColumnAst("*") : expression(expression);
+                if (item.getAlias() != null) selection = new AliasAst(selection, item.getAlias().getName());
+                selections.add(selection);
             }
             List<ExpressionAst> groupBy = new ArrayList<>();
             if (plain.getGroupBy() != null && plain.getGroupBy().getGroupByExpressionList() != null) {
@@ -168,7 +167,8 @@ public final class JSqlParserAdapter implements SqlParser {
             SelectAst query = new SelectAst(table.getName(), selections, join, 
                     where, orderBy,
                     Optional.ofNullable(plain.getLimit()).map(this::limit),
-                    plain.getDistinct() != null, groupBy, having);
+                    plain.getDistinct() != null, groupBy, having,
+                    Optional.ofNullable(table.getAlias()).map(Alias::getName));
             return query;
     }
 
@@ -335,8 +335,14 @@ public final class JSqlParserAdapter implements SqlParser {
         if (!(join.getRightItem() instanceof Table right)) {
             throw unsupported("JOIN must read from a named table");
         }
-        reject(left.getAlias() != null || right.getAlias() != null, "Table aliases in joins");
-        reject(left.getName().equalsIgnoreCase(right.getName()), "Self-joins");
+        // reject(left.getAlias() != null || right.getAlias() != null, "Table aliases in joins");
+        // reject(left.getName().equalsIgnoreCase(right.getName()), "Self-joins");
+        String leftBinding = left.getAlias() != null ? left.getAlias().getName() : left.getName();
+        String rightBinding = right.getAlias() != null ? right.getAlias().getName() : right.getName();
+        if (leftBinding.equalsIgnoreCase(rightBinding)) {
+            throw unsupported("Duplicate table name or alias \"" + rightBinding
+                    + "\"; give each side of a join a distinct alias");
+        }
         if (join.getOnExpressions().size() != 1) {
             throw unsupported("JOIN requires exactly one ON condition");
         }
@@ -346,7 +352,7 @@ public final class JSqlParserAdapter implements SqlParser {
                 || !(comparison.right() instanceof ColumnAst)) {
             throw unsupported("JOIN ON must be one comparison between two columns");
         }
-        return new JoinAst(right.getName(), condition, type);
+        return new JoinAst(right.getName(), condition, type, Optional.ofNullable(right.getAlias()).map(Alias::getName));
     }
 
     private ExpressionAst aggregate(Function function) {

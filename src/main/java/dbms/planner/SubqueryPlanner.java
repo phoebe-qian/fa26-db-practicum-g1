@@ -36,28 +36,32 @@ final class SubqueryPlanner {
     }
 
     private Plan compile(SelectAst s) {
-        Plan plan = new ScanPlan(s.tableName());
+        Plan plan = new ScanPlan(s.tableName(), s.tableAlias().orElse(null));
         if (s.join().isPresent()) {
             JoinAst j = s.join().get();
-            plan = new JoinPlan(plan, new ScanPlan(j.tableName()), j.condition(), j.joinType());
+            plan = new JoinPlan(plan, new ScanPlan(j.tableName(), j.alias().orElse(null)), j.condition(), j.joinType());
         }
         if (s.where().isPresent()) plan = new FilterPlan(plan, s.where().get());
         return new SimplePlanner().finish(s, plan);
     }
 
     private SelectAst query(SelectAst s, List<Table> outer) {
-        List<Column> columns = new ArrayList<>(database.table(s.tableName()).qualifiedBy(s.tableName()).schema());
-        s.join().ifPresent(j -> columns.addAll(database.table(j.tableName()).qualifiedBy(j.tableName()).schema()));
+        s = new SimplePlanner().resolveAliases(s, database);
+        String left = s.tableAlias().orElse(s.tableName());
+        List<Column> columns = new ArrayList<>(database.table(s.tableName()).qualifiedBy(left).schema());
+        s.join().ifPresent(j -> columns.addAll(database.table(j.tableName())
+                .qualifiedBy(j.alias().orElse(j.tableName())).schema()));
         Table local = new Table(columns, List.of());
         List<Table> scopes = new ArrayList<>();
         scopes.add(local);
         scopes.addAll(outer);
         UnaryOperator<ExpressionAst> ordinary = e -> bind(e, scopes, false);
         return new SelectAst(s.tableName(), s.selections().stream().map(ordinary).toList(),
-                s.join().map(j -> new JoinAst(j.tableName(), ordinary.apply(j.condition()), j.joinType())),
+                s.join().map(j -> new JoinAst(j.tableName(), ordinary.apply(j.condition()), j.joinType(), j.alias())),
                 s.where().map(e -> bind(e, scopes, true)),
                 s.orderBy().stream().map(o -> new OrderByAst(ordinary.apply(o.expression()), o.ascending())).toList(),
-                s.limit(), s.distinct(), s.groupBy().stream().map(ordinary).toList(), s.having().map(ordinary));
+                s.limit(), s.distinct(), s.groupBy().stream().map(ordinary).toList(), s.having().map(ordinary),
+                s.tableAlias());
     }
 
     private ExpressionAst bind(ExpressionAst e, List<Table> scopes, boolean where) {

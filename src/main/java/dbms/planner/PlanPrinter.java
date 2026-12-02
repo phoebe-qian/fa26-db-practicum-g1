@@ -4,6 +4,7 @@ import dbms.data.Database;
 import dbms.data.NullValue;
 import dbms.data.Values;
 import dbms.parser.ast.AggregateAst;
+import dbms.parser.ast.AliasAst;
 import dbms.parser.ast.BetweenExpressionAst;
 import dbms.parser.ast.BinaryExpressionAst;
 import dbms.parser.ast.BinaryOperator;
@@ -38,7 +39,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-/** One readable line per plan step, leaf first. A priced join lists each mode, cheapest first. */
+/**
+ * One readable line per plan step, leaf first. A priced join lists each mode, cheapest first.
+ * A join input has two names: {@link #tableName} is the stored table (database lookups) and
+ * {@link #binding} is its alias, or the table name when there is none (qualifiers and labels).
+ */
 public final class PlanPrinter {
     private static final Pattern READ_ORDER = Pattern.compile("(?:read|build) (\\S+) then (?:read )?(\\S+)");
 
@@ -99,6 +104,7 @@ public final class PlanPrinter {
         if (candidate.label().startsWith("Merge join")) return mergeSteps(join, database);
         Matcher order = READ_ORDER.matcher(candidate.label());
         if (!order.find()) return List.of();
+        // The label names bindings (aliases), which are also the qualifiers in the join condition.
         String firstName = order.group(1);
         String secondName = order.group(2);
         Plan first = side(join, firstName);
@@ -117,18 +123,18 @@ public final class PlanPrinter {
             steps.addAll(sideSteps(first, 1, costs, database));
             double times = costs.cardinality(first, database);
             steps.add(charge("Look up " + key(join.condition(), firstName) + " in "
-                + indexName(secondName, join.condition(), database) + keeps(join.type()),
-                probeCost(second, secondName, join.condition(), database, costs), times));
+                + indexName(second, join.condition(), database) + keeps(join.type()),
+                probeCost(second, join.condition(), database, costs), times));
             if (second instanceof FilterPlan filter) {
                 steps.add(charge("Filter " + expression(filter.predicate()),
-                        matches(second, secondName, join.condition(), database, costs) * CostBasedPlanner.perRowCost(),
+                        matches(second, join.condition(), database, costs) * CostBasedPlanner.perRowCost(),
                         times));
             }
-            boolean innerIsLeft = secondName.equalsIgnoreCase(tableName(join.left()));
+            boolean innerIsLeft = binding(second).equalsIgnoreCase(binding(join.left()));
             boolean innerPreserved = innerIsLeft ? join.type().preservesLeft() : join.type().preservesRight();
             if (innerPreserved) {
-                steps.add(charge("Emit unmatched " + secondName + " rows",
-                        CostBasedPlanner.perRowCost() * database.table(secondName).rows().size(), 1));
+                steps.add(charge("Emit unmatched " + binding(second) + " rows",
+                        CostBasedPlanner.perRowCost() * database.table(tableName(second)).rows().size(), 1));
             }
         } else {
             steps.addAll(sideSteps(first, 1, costs, database));
@@ -158,12 +164,13 @@ public final class PlanPrinter {
     private static List<String> mergeSide(Plan side, ExpressionAst condition,
                                           CostBasedPlanner costs, Database database) {
         List<String> steps = new ArrayList<>(sideSteps(side, 1, costs, database));
-        String tableName = tableName(side);
-        String column = columnForTable(condition, tableName);
-        String key = column == null ? tableName : tableName + "." + column;
+        String bindingName = binding(side);
+        String stored = tableName(side);
+        String column = columnForTable(condition, bindingName);
+        String key = column == null ? bindingName : bindingName + "." + column;
 
-        if (column != null && database.index(tableName, column).isPresent()) {
-            String index = database.indexName(tableName, column).orElse(key);
+        if (column != null && database.index(stored, column).isPresent()) {
+            String index = database.indexName(stored, column).orElse(key);
             int bracket = steps.get(0).lastIndexOf(" [");
             steps.set(0, "Read " + key + " in " + index + " order"
                     + steps.get(0).substring(bracket));
@@ -183,35 +190,38 @@ public final class PlanPrinter {
             return steps;
         }
         if (side instanceof ScanPlan scan) {
-            return List.of(charge("Scan " + scan.tableName(), costs.cost(scan, database), times));
+            return List.of(charge("Scan " + scanLabel(scan), costs.cost(scan, database), times));
         }
         return List.of(charge(side.getClass().getSimpleName(), 0, times));
     }
 
-    private static double probeCost(Plan inner, String tableName, ExpressionAst condition, Database database,
+    /** The cost of one lookup into the inner table's index, plus the rows it returns. */
+    private static double probeCost(Plan inner, ExpressionAst condition, Database database,
                                     CostBasedPlanner costs) {
-        return CostBasedPlanner.descentCost(database.table(tableName).rows().size())
-                + matches(inner, tableName, condition, database, costs);
+        return CostBasedPlanner.descentCost(database.table(tableName(inner)).rows().size())
+                + matches(inner, condition, database, costs);
     }
 
-    private static double matches(Plan inner, String tableName, ExpressionAst condition, Database database,
+    private static double matches(Plan inner, ExpressionAst condition, Database database,
                                   CostBasedPlanner costs) {
-        String column = columnForTable(condition, tableName);
+        String column = columnForTable(condition, binding(inner));
         if (column == null) return 0;
-        int distinct = database.index(tableName, column).map(index -> index.distinctValues()).orElse(0);
+        int distinct = database.index(tableName(inner), column).map(index -> index.distinctValues()).orElse(0);
         if (distinct == 0) return 0;
         return costs.cardinality(inner, database) / distinct;
     }
 
-    private static String indexName(String tableName, ExpressionAst condition, Database database) {
-        String column = columnForTable(condition, tableName);
-        if (column == null) return tableName;
-        return database.indexName(tableName, column).orElse(tableName + "." + column);
+    private static String indexName(Plan side, ExpressionAst condition, Database database) {
+        String bindingName = binding(side);
+        String column = columnForTable(condition, bindingName);
+        if (column == null) return bindingName;
+        return database.indexName(tableName(side), column).orElse(bindingName + "." + column);
     }
 
-    private static String key(ExpressionAst condition, String tableName) {
-        String column = columnForTable(condition, tableName);
-        return column == null ? tableName : tableName + "." + column;
+    /** {@code bindingName.column} for the join column that belongs to this binding. */
+    private static String key(ExpressionAst condition, String bindingName) {
+        String column = columnForTable(condition, bindingName);
+        return column == null ? bindingName : bindingName + "." + column;
     }
 
     /** Number the steps, then line up each {@code [cost]} with the longest step in this plan. */
@@ -246,8 +256,9 @@ public final class PlanPrinter {
         return kind + ", " + order.group(1) + " then " + order.group(2);
     }
 
-    private static Plan side(JoinPlan join, String tableName) {
-        if (tableName.equalsIgnoreCase(tableName(join.left()))) return join.left();
+    /** The join input whose binding (alias, or table name without one) is {@code bindingName}. */
+    private static Plan side(JoinPlan join, String bindingName) {
+        if (bindingName.equalsIgnoreCase(binding(join.left()))) return join.left();
         return join.right();
     }
 
@@ -269,7 +280,7 @@ public final class PlanPrinter {
                 write(query, lines, database, false);
             }
         } else if (plan instanceof ScanPlan scan) {
-            add(lines, "Scan " + scan.tableName(), plan, database, price);
+            add(lines, "Scan " + scanLabel(scan), plan, database, price);
         } else if (plan instanceof IndexScanPlan scan) {
             add(lines, "IndexScan " + scan.tableName() + "." + scan.column() + " " + bounds(scan), plan, database, price);
         } else if (plan instanceof JoinPlan join) {
@@ -278,8 +289,8 @@ public final class PlanPrinter {
             write(first, lines, database, price);
             if (join.method() == JoinMethod.INDEX_NESTED_LOOP) writeProbe(second, join.condition(), lines);
             else write(second, lines, database, price);
-               lines.add((join.type() == JoinType.INNER ? "Join" : "Join (" + join.type() + ")")
-           + ": " + expression(join.condition()));
+            lines.add((join.type() == JoinType.INNER ? "Join" : "Join (" + join.type() + ")")
+                    + ": " + expression(join.condition()));
             for (JoinCandidate candidate : join.candidates()) {
                 lines.add(candidate.label() + ": est cost " + formatCost(candidate.cost()) + " rows"
                         + (candidate.chosen() ? " (chosen)" : ""));
@@ -326,7 +337,7 @@ public final class PlanPrinter {
     /** The inner input of an index nested loop is one lookup per outer row, not a second full scan. */
     private static void writeProbe(Plan inner, ExpressionAst condition, List<String> lines) {
         Plan leaf = inner instanceof FilterPlan filter ? filter.input() : inner;
-        String table = tableName(leaf);
+        String table = binding(leaf);
         String column = columnForTable(condition, table);
         if (column == null) {
             lines.add("IndexScan " + table);
@@ -336,11 +347,12 @@ public final class PlanPrinter {
         if (inner instanceof FilterPlan filter) lines.add("Filter " + expression(filter.predicate()));
     }
 
-    private static String columnForTable(ExpressionAst condition, String tableName) {
-        if (!(condition instanceof BinaryExpressionAst comparison) || tableName == null) return null;
+    /** The column of the comparison whose qualifier is this binding (alias, or table name without one). */
+    private static String columnForTable(ExpressionAst condition, String bindingName) {
+        if (!(condition instanceof BinaryExpressionAst comparison) || bindingName == null) return null;
         for (ExpressionAst side : List.of(comparison.left(), comparison.right())) {
             if (side instanceof ColumnAst column && column.table() != null
-                    && column.table().equalsIgnoreCase(tableName)) {
+                    && column.table().equalsIgnoreCase(bindingName)) {
                 return column.name();
             }
         }
@@ -369,11 +381,26 @@ public final class PlanPrinter {
         return table != null && database.hasTable(table);
     }
 
+    /** The stored table's name. Use for database lookups. */
     private static String tableName(Plan plan) {
         if (plan instanceof ScanPlan scan) return scan.tableName();
         if (plan instanceof IndexScanPlan scan) return scan.tableName();
         if (plan instanceof FilterPlan filter) return tableName(filter.input());
         return null;
+    }
+
+    /** The alias, or the table name when there is none. Use for qualifiers and labels. */
+    private static String binding(Plan plan) {
+        if (plan instanceof ScanPlan scan) return scan.alias();
+        if (plan instanceof IndexScanPlan scan) return scan.tableName();
+        if (plan instanceof FilterPlan filter) return binding(filter.input());
+        return null;
+    }
+
+    /** {@code people} for a plain scan, {@code people employee} when the table has a different alias. */
+    private static String scanLabel(ScanPlan scan) {
+        return scan.alias().equalsIgnoreCase(scan.tableName())
+                ? scan.tableName() : scan.tableName() + " " + scan.alias();
     }
 
     /** Groups thousands and keeps at most two decimal places. A whole number stays whole. */
@@ -384,6 +411,7 @@ public final class PlanPrinter {
     }
 
     private static String expression(ExpressionAst expression) {
+        if (expression instanceof AliasAst alias) return expression(alias.expression()) + " AS " + alias.alias();
         if (expression instanceof ColumnAst column) {
             return column.table() == null ? column.name() : column.table() + "." + column.name();
         }
