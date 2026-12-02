@@ -62,6 +62,7 @@ public final class CostBasedPlanner implements Planner {
         if (ast instanceof ExplainAst explain) return new ExplainPlan(plan(explain.query(), database));
         if (!(ast instanceof SelectAst select) || database == null) return scans.plan(ast, database);
         SelectAst resolved = scans.resolveAliases(select, database);
+        if (SubqueryPlanner.needed(resolved)) return SubqueryPlanner.plan(resolved, database);
         scans.validateNames(resolved, database);
         if (resolved.join().isPresent()) return scans.finish(resolved, planJoin(resolved, database));
         return scans.finish(resolved, cheapest(accessPaths(resolved, database), database));

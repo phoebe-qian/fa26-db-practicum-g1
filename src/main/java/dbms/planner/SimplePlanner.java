@@ -74,6 +74,7 @@ public final class SimplePlanner implements Planner {
         }
 
         select = resolveAliases(select, database);   // database may be null
+        if (SubqueryPlanner.needed(select)) return SubqueryPlanner.plan(select, database);
         if (database != null) validateNames(select, database);
         return finish(select, scanned(select));
     }

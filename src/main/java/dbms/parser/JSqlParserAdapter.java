@@ -95,13 +95,22 @@ public final class JSqlParserAdapter implements SqlParser {
             if (!(statement instanceof Select select)) {
                 throw unsupported("Unsupported statement: " + statement.getClass().getSimpleName());
             }
+            SelectAst query = select(select, explain);
+            return explain ? new ExplainAst(query) : query;
+        } catch (JSQLParserException e) {
+            throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
+        }
+    }
+
+    private SelectAst select(Select select, boolean explain) {
+            reject(present(select.getWithItemsList()), "WITH");
             PlainSelect plain;
             try {
                 plain = select.getPlainSelect();
             } catch (ClassCastException e) {
                 throw unsupported("Only simple SELECT statements are supported");
             }
-            if (!(plain.getFromItem() instanceof Table table)) {
+            if (plain == null || !(plain.getFromItem() instanceof Table table)) {
                 throw unsupported("SELECT must read from one named table");
             }
             if (plain.getGroupBy() != null && (plain.getGroupBy().isMysqlWithRollup()
@@ -160,16 +169,26 @@ public final class JSqlParserAdapter implements SqlParser {
             SelectAst query = new SelectAst(table.getName(), selections, join, 
                     where, orderBy,
                     Optional.ofNullable(plain.getLimit()).map(this::limit),
-                    plain.getDistinct() != null, groupBy, having, Optional.ofNullable(table.getAlias()).map(Alias::getName));
-            return explain ? new ExplainAst(query) : query;
-        } catch (JSQLParserException e) {
-            throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
-        }
+                    plain.getDistinct() != null, groupBy, having,
+                    Optional.ofNullable(table.getAlias()).map(Alias::getName));
+            return query;
     }
 
     private ExpressionAst expression(Expression expression) {
         if (expression instanceof ParenthesedExpressionList<?> list && list.size() == 1) {
             return expression(list.get(0));
+        }
+        if (expression instanceof InExpression in) {
+            if (!(in.getRightExpression() instanceof Select query)) {
+                throw unsupported("IN requires a SELECT subquery");
+            }
+            return new SubqueryAst(expression(in.getLeftExpression()), select(query, false), in.isNot());
+        }
+        if (expression instanceof ExistsExpression exists) {
+            if (!(exists.getRightExpression() instanceof Select query)) {
+                throw unsupported("EXISTS requires a SELECT subquery");
+            }
+            return new SubqueryAst(null, select(query, false), exists.isNot());
         }
         if (expression instanceof Column column) {
             String table = column.getTable() == null ? null : column.getTable().getName();
@@ -376,6 +395,9 @@ public final class JSqlParserAdapter implements SqlParser {
     }
 
     private boolean containsAggregate(ExpressionAst expression) {
+        if (expression instanceof SubqueryAst sub) {
+            return sub.operand() != null && containsAggregate(sub.operand());
+        }
         if (expression instanceof AggregateAst) return true;
 
         if (expression instanceof BinaryExpressionAst binary) {
