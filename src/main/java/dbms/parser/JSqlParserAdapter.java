@@ -26,6 +26,8 @@ import net.sf.jsqlparser.statement.create.table.ColDataType;
 import net.sf.jsqlparser.statement.create.table.ColumnDefinition;
 import net.sf.jsqlparser.statement.create.index.CreateIndex;
 import net.sf.jsqlparser.statement.create.table.CreateTable;
+import net.sf.jsqlparser.statement.create.table.ForeignKeyIndex;
+import dbms.data.TableConstraints;
 import net.sf.jsqlparser.statement.create.table.Index;
 import net.sf.jsqlparser.statement.drop.Drop;
 import net.sf.jsqlparser.statement.ExplainStatement;
@@ -93,13 +95,22 @@ public final class JSqlParserAdapter implements SqlParser {
             if (!(statement instanceof Select select)) {
                 throw unsupported("Unsupported statement: " + statement.getClass().getSimpleName());
             }
+            SelectAst query = select(select, explain);
+            return explain ? new ExplainAst(query) : query;
+        } catch (JSQLParserException e) {
+            throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
+        }
+    }
+
+    private SelectAst select(Select select, boolean explain) {
+            reject(present(select.getWithItemsList()), "WITH");
             PlainSelect plain;
             try {
                 plain = select.getPlainSelect();
             } catch (ClassCastException e) {
                 throw unsupported("Only simple SELECT statements are supported");
             }
-            if (!(plain.getFromItem() instanceof Table table)) {
+            if (plain == null || !(plain.getFromItem() instanceof Table table)) {
                 throw unsupported("SELECT must read from one named table");
             }
             if (plain.getGroupBy() != null && (plain.getGroupBy().isMysqlWithRollup()
@@ -158,16 +169,26 @@ public final class JSqlParserAdapter implements SqlParser {
             SelectAst query = new SelectAst(table.getName(), selections, join, 
                     where, orderBy,
                     Optional.ofNullable(plain.getLimit()).map(this::limit),
-                    plain.getDistinct() != null, groupBy, having, Optional.ofNullable(table.getAlias()).map(Alias::getName));
-            return explain ? new ExplainAst(query) : query;
-        } catch (JSQLParserException e) {
-            throw new IllegalArgumentException("Invalid SQL: " + e.getMessage(), e);
-        }
+                    plain.getDistinct() != null, groupBy, having,
+                    Optional.ofNullable(table.getAlias()).map(Alias::getName));
+            return query;
     }
 
     private ExpressionAst expression(Expression expression) {
         if (expression instanceof ParenthesedExpressionList<?> list && list.size() == 1) {
             return expression(list.get(0));
+        }
+        if (expression instanceof InExpression in) {
+            if (!(in.getRightExpression() instanceof Select query)) {
+                throw unsupported("IN requires a SELECT subquery");
+            }
+            return new SubqueryAst(expression(in.getLeftExpression()), select(query, false), in.isNot());
+        }
+        if (expression instanceof ExistsExpression exists) {
+            if (!(exists.getRightExpression() instanceof Select query)) {
+                throw unsupported("EXISTS requires a SELECT subquery");
+            }
+            return new SubqueryAst(null, select(query, false), exists.isNot());
         }
         if (expression instanceof Column column) {
             String table = column.getTable() == null ? null : column.getTable().getName();
@@ -374,6 +395,9 @@ public final class JSqlParserAdapter implements SqlParser {
     }
 
     private boolean containsAggregate(ExpressionAst expression) {
+        if (expression instanceof SubqueryAst sub) {
+            return sub.operand() != null && containsAggregate(sub.operand());
+        }
         if (expression instanceof AggregateAst) return true;
 
         if (expression instanceof BinaryExpressionAst binary) {
@@ -396,14 +420,28 @@ public final class JSqlParserAdapter implements SqlParser {
     }
   
     private AstNode createTable(CreateTable create) {
-        if (create.isIfNotExists() || create.getSelect() != null || create.getIndexes() != null || create.getColumnDefinitions() == null) {
+        if (create.isIfNotExists() || create.getSelect() != null || create.getColumnDefinitions() == null) {
             throw unsupported("Only CREATE TABLE name (column type, ...) is supported");
         }
         List<ColumnDefinitionAst> columns = new ArrayList<>();
+        List<String> primary = new ArrayList<>();
+        List<TableConstraints.ForeignKey> foreign = new ArrayList<>();
         Set<String> names = new HashSet<>();
         for (ColumnDefinition definition : create.getColumnDefinitions()) {
-            if (definition.getColumnSpecs() != null && !definition.getColumnSpecs().isEmpty()) {
-                throw unsupported("Column constraints are not supported");
+            List<String> specs = definition.getColumnSpecs();
+            if (specs != null && !specs.isEmpty()) {
+                if (specs.size() == 2 && specs.get(0).equalsIgnoreCase("PRIMARY")
+                        && specs.get(1).equalsIgnoreCase("KEY")) {
+                    if (!primary.isEmpty()) throw unsupported("Only one primary key is allowed");
+                    primary.add(definition.getColumnName());
+                } else if (specs.get(0).equalsIgnoreCase("REFERENCES")) {
+                    // Reuse the table-constraint parser for the inline REFERENCES clause.
+                    String clause = String.join(" ", specs);
+                    CreateTableAst parsed = (CreateTableAst) parse("CREATE TABLE inline_key ("
+                            + definition.getColumnName() + " INT, FOREIGN KEY ("
+                            + definition.getColumnName() + ") " + clause + ")");
+                    foreign.addAll(parsed.constraints().foreignKeys());
+                } else throw unsupported("Unsupported column constraint");
             }
             ColDataType type = definition.getColDataType();
             if (type.getArgumentsStringList() != null) {
@@ -413,7 +451,28 @@ public final class JSqlParserAdapter implements SqlParser {
             if (!names.add(name.toLowerCase())) throw unsupported("Duplicate column: " + name);
             columns.add(new ColumnDefinitionAst(name, columnType(type.getDataType())));
         }
-        return new CreateTableAst(create.getTable().getName(), columns);
+        if (create.getIndexes() != null) {
+            for (Index index : create.getIndexes()) {
+                if (present(index.getIndexSpec()) || index.getUsing() != null
+                        || index.getColumns() == null || index.getColumns().stream()
+                        .anyMatch(column -> present(column.getParams()))) {
+                    throw unsupported("Unsupported key options");
+                }
+                if (index instanceof ForeignKeyIndex key) {
+                    if (key.getOnDeleteReferenceOption() != null || key.getOnUpdateReferenceOption() != null
+                            || key.getTable().getSchemaName() != null
+                            || key.getReferencedColumnNames() == null || key.getReferencedColumnNames().isEmpty()) {
+                        throw unsupported("Foreign key actions are not supported");
+                    }
+                    foreign.add(new TableConstraints.ForeignKey(key.getColumnsNames(),
+                            key.getTable().getName(), key.getReferencedColumnNames()));
+                } else if ("PRIMARY KEY".equalsIgnoreCase(index.getType())) {
+                    if (!primary.isEmpty()) throw unsupported("Only one primary key is allowed");
+                    primary.addAll(index.getColumnsNames());
+                } else throw unsupported("Only PRIMARY KEY and FOREIGN KEY constraints are supported");
+            }
+        }
+        return new CreateTableAst(create.getTable().getName(), columns, new TableConstraints(primary, foreign));
     }
 
     private AstNode createIndex(CreateIndex create) {

@@ -12,12 +12,15 @@ import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static java.nio.file.StandardOpenOption.CREATE;
 import static java.nio.file.StandardOpenOption.WRITE;
@@ -70,6 +73,8 @@ public final class Database implements AutoCloseable {
     private boolean closed;
     /** Index name and column, kept even when a later write rebuilds the tree. */
     private final Map<String, IndexDefinition> definitions = new LinkedHashMap<>();
+    private final Map<String, TableConstraints> constraints = new LinkedHashMap<>();
+    private Map<String, TableConstraints> snapshotConstraints;
     private final Map<String, ColumnIndex> trees = new LinkedHashMap<>();
     private final List<CommitRecord> log = new ArrayList<>();
     private final List<String> changes = new ArrayList<>();
@@ -83,6 +88,7 @@ public final class Database implements AutoCloseable {
     /** The last committed page lists. Clear and an open transaction do not replace these. */
     private final Map<String, TablePages.Reference> durablePages = new LinkedHashMap<>();
     private final Map<String, IndexDefinition> durableDefinitions = new LinkedHashMap<>();
+    private final Map<String, TableConstraints> durableConstraints = new LinkedHashMap<>();
     private final List<CommitRecord> durableLog = new ArrayList<>();
 
     /** In-memory mode, retained for callers that supply immutable Table fixtures. */
@@ -195,16 +201,26 @@ public final class Database implements AutoCloseable {
 
     /** Adds a table under this name. Outside a transaction it is logged first. */
     public void addTable(String name, Table table) {
+        addTable(name, table, constraints.getOrDefault(name.toLowerCase(),
+                new TableConstraints(List.of(), List.of())));
+    }
+
+    public void addTable(String name, Table table, TableConstraints definition) {
         requireOpen();
         String key = name.toLowerCase();
+        Map<String, TableConstraints> candidate = new LinkedHashMap<>(constraints);
+        candidate.put(key, definition);
+        validateConstraints(key, table, candidate);
         if (recovery == null || snapshot != null) {
+            constraints.put(key, definition);
             tables.put(key, store(table));
             reclaimPages();
             return;
         }
         StoredTable stored = store(table);
         publish(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(),
-                List.of(image(key, stored)), definitions.values()), Map.of(key, stored.pages()));
+                List.of(image(key, stored)), definitions.values(), candidate), Map.of(key, stored.pages()));
+        constraints.put(key, definition);
         tables.put(key, stored);
         reclaimPages();
     }
@@ -275,12 +291,14 @@ public final class Database implements AutoCloseable {
         }
         tables.clear();
         tables.putAll(restored);
+        constraints.clear();
         definitions.clear();
         trees.clear();
         log.clear();
         changes.clear();
         snapshot = null;
         snapshotDefinitions = null;
+        snapshotConstraints = null;
         reclaimPages();
     }
 
@@ -291,13 +309,14 @@ public final class Database implements AutoCloseable {
     public void replaceTable(String name, Table table) {
         String key = name.toLowerCase();
         table(name);
+        validateConstraints(key, table, constraints);
         StoredTable stored = store(table);
         Map<String, ColumnIndex> rebuilt;
         try {
             rebuilt = treesFor(key, stored);
             if (recovery != null && snapshot == null) {
                 publish(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(),
-                        List.of(image(key, stored)), definitions.values()), Map.of(key, stored.pages()));
+                        List.of(image(key, stored)), definitions.values(), constraints), Map.of(key, stored.pages()));
             }
         } catch (RuntimeException e) {
             reclaimPages();
@@ -335,8 +354,8 @@ public final class Database implements AutoCloseable {
         Map<String, IndexDefinition> withIndex = new LinkedHashMap<>(definitions);
         withIndex.put(key, definition);
         if (recovery != null && snapshot == null) {
-            publish(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(), List.of(), withIndex.values()),
-                    Map.of());
+            publish(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(), List.of(), withIndex.values(),
+                    constraints), Map.of());
         }
         definitions.put(key, definition);
         trees.put(key, tree);
@@ -350,8 +369,8 @@ public final class Database implements AutoCloseable {
         Map<String, IndexDefinition> withoutIndex = new LinkedHashMap<>(definitions);
         withoutIndex.remove(name.toLowerCase());
         if (recovery != null && snapshot == null) {
-            publish(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(), List.of(), withoutIndex.values()),
-                    Map.of());
+            publish(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(), List.of(), withoutIndex.values(),
+                    constraints), Map.of());
         }
         definitions.remove(name.toLowerCase());
         trees.remove(name.toLowerCase());
@@ -366,6 +385,7 @@ public final class Database implements AutoCloseable {
         }
         snapshot = new LinkedHashMap<>(tables);
         snapshotDefinitions = new LinkedHashMap<>(definitions);
+        snapshotConstraints = new LinkedHashMap<>(constraints);
         changes.clear();
         transactionId++;
     }
@@ -392,11 +412,12 @@ public final class Database implements AutoCloseable {
                     pages.put(table.getKey(), table.getValue().pages());
                 }
             }
-            publish(new RecoveryManager.Entry(transactionId, changes, changed, definitions.values()), pages);
+            publish(new RecoveryManager.Entry(transactionId, changes, changed, definitions.values(), constraints), pages);
         }
         log.add(new CommitRecord(transactionId, changes));
         snapshot = null;
         snapshotDefinitions = null;
+        snapshotConstraints = null;
         reclaimPages();
     }
 
@@ -412,10 +433,13 @@ public final class Database implements AutoCloseable {
         tables.putAll(snapshot);
         definitions.clear();
         definitions.putAll(snapshotDefinitions);
+        constraints.clear();
+        constraints.putAll(snapshotConstraints);
         trees.clear();
         trees.putAll(rebuilt);
         snapshot = null;
         snapshotDefinitions = null;
+        snapshotConstraints = null;
         reclaimPages();
     }
 
@@ -432,7 +456,7 @@ public final class Database implements AutoCloseable {
             images.add(new RecoveryManager.TableImage(table.getKey(), pages.schema(), pages.rowCount(), pages.pages()));
         }
         recovery.checkpoint(new RecoveryManager.Entry(RecoveryManager.NO_TRANSACTION, List.of(), images,
-                durableDefinitions.values(), true, transactionId, durableLog));
+                durableDefinitions.values(), durableConstraints, true, transactionId, durableLog));
         reclaimPages();
     }
 
@@ -449,6 +473,8 @@ public final class Database implements AutoCloseable {
             tables.put(image.name(), new StoredTable(null, new TablePages.Reference(
                     image.schema(), image.rowCount(), 0, image.pages())));
         }
+        constraints.clear();
+        constraints.putAll(entry.constraints());
         definitions.clear();
         for (IndexDefinition definition : entry.indexes()) {
             definitions.put(definition.name().toLowerCase(), definition);
@@ -473,6 +499,8 @@ public final class Database implements AutoCloseable {
         for (IndexDefinition definition : entry.indexes()) {
             durableDefinitions.put(definition.name().toLowerCase(), definition);
         }
+        durableConstraints.clear();
+        durableConstraints.putAll(entry.constraints());
         if (entry.transactionId() != RecoveryManager.NO_TRANSACTION) {
             durableLog.add(new CommitRecord(entry.transactionId(), entry.changes()));
         }
@@ -486,6 +514,8 @@ public final class Database implements AutoCloseable {
         }
         durableDefinitions.clear();
         durableDefinitions.putAll(definitions);
+        durableConstraints.clear();
+        durableConstraints.putAll(constraints);
         durableLog.clear();
         durableLog.addAll(log);
     }
@@ -572,6 +602,74 @@ public final class Database implements AutoCloseable {
         return storage == null ? table.memory().schema() : table.pages().schema();
     }
 
+    /** Validate the complete prospective state before installing any rows or definitions. */
+    private void validateConstraints(String changedName, Table changed,
+                                     Map<String, TableConstraints> candidate) {
+        for (var entry : candidate.entrySet()) {
+            TableConstraints definition = entry.getValue();
+            boolean changedChild = entry.getKey().equals(changedName);
+            if (definition.primaryKey().isEmpty() && definition.foreignKeys().isEmpty()) continue;
+            if (!changedChild && definition.foreignKeys().stream()
+                    .noneMatch(foreign -> foreign.parentTable().equalsIgnoreCase(changedName))) continue;
+            Table child = changedChild ? changed : table(entry.getKey());
+            List<Integer> primary = positions(child, definition.primaryKey());
+            Set<List<Object>> keys = new HashSet<>();
+            if (changedChild && !primary.isEmpty()) {
+                for (Row row : child.rows()) {
+                    List<Object> key = key(row, primary);
+                    if (key.stream().anyMatch(NullValue::isNull) || !keys.add(key)) {
+                        throw new IllegalArgumentException("PRIMARY KEY rejects NULL or duplicate values");
+                    }
+                }
+            }
+            for (TableConstraints.ForeignKey foreign : definition.foreignKeys()) {
+                if (!changedChild && !foreign.parentTable().equalsIgnoreCase(changedName)) continue;
+                String parentName = foreign.parentTable().toLowerCase();
+                Table parent = parentName.equals(changedName) ? changed : table(parentName);
+                TableConstraints parentDefinition = candidate.get(parentName);
+                List<String> referenced = foreign.parentColumns();
+                if (parentDefinition == null || referenced.isEmpty()
+                        || !referenced.stream().map(String::toLowerCase).toList().equals(
+                        parentDefinition.primaryKey().stream().map(String::toLowerCase).toList())) {
+                    throw new IllegalArgumentException("FOREIGN KEY must reference the parent PRIMARY KEY");
+                }
+                List<Integer> local = positions(child, foreign.columns());
+                List<Integer> remote = positions(parent, referenced);
+                if (local.isEmpty() || local.size() != remote.size()) {
+                    throw new IllegalArgumentException("FOREIGN KEY column counts must match");
+                }
+                for (int i = 0; i < local.size(); i++) {
+                    if (child.schema().get(local.get(i)).type() != parent.schema().get(remote.get(i)).type()) {
+                        throw new IllegalArgumentException("FOREIGN KEY column types must match");
+                    }
+                }
+                Set<List<Object>> parents = new HashSet<>();
+                for (Row row : parent.rows()) parents.add(key(row, remote));
+                for (Row row : child.rows()) {
+                    List<Object> key = key(row, local);
+                    if (key.stream().noneMatch(NullValue::isNull) && !parents.contains(key)) {
+                        throw new IllegalArgumentException("FOREIGN KEY references a missing parent row");
+                    }
+                }
+            }
+        }
+    }
+
+    private static List<Integer> positions(Table table, List<String> columns) {
+        List<Integer> positions = columns.stream().map(table::columnIndex).toList();
+        if (new HashSet<>(positions).size() != positions.size()) {
+            throw new IllegalArgumentException("Repeated column in key");
+        }
+        return positions;
+    }
+
+    private static List<Object> key(Row row, List<Integer> positions) {
+        return positions.stream().map(position -> {
+            Object value = row.values().get(position);
+            return value instanceof Number ? (Object) new BigDecimal(value.toString()).stripTrailingZeros() : value;
+        }).toList();
+    }
+
     private void requireTransaction(String command) {
         requireOpen();
         if (snapshot == null) throw new IllegalArgumentException(command + " requires an open transaction");
@@ -639,10 +737,12 @@ public final class Database implements AutoCloseable {
             sessionLock = null;
         }
         tables.clear();
+        constraints.clear();
         trees.clear();
         definitions.clear();
         snapshot = null;
         snapshotDefinitions = null;
+        snapshotConstraints = null;
         if (failure != null) throw failure;
     }
 

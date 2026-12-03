@@ -7,7 +7,31 @@ import dbms.data.Values;
 import dbms.parser.ast.*;
 
 public final class ExpressionEvaluator {
+    interface Subqueries {
+        Table run(SubqueryAst subquery, Row row, Table input);
+        Object outer(OuterColumnAst column);
+    }
+    private final Subqueries subqueries;
+    public ExpressionEvaluator() { this(null); }
+    ExpressionEvaluator(Subqueries subqueries) { this.subqueries = subqueries; }
+
     public Object evaluate(ExpressionAst expression, Row row, Table input) {
+        if (expression instanceof OuterColumnAst column) return subqueries.outer(column);
+        if (expression instanceof SubqueryAst sub) {
+            Table result = subqueries.run(sub, row, input);
+            Object value;
+            if (sub.operand() == null) value = !result.rows().isEmpty();
+            else {
+                Object operand = evaluate(sub.operand(), row, input);
+                value = false;
+                for (Row candidate : result.rows()) {
+                    Object item = candidate.valueAt(0);
+                    if (NullValue.isNull(operand) || NullValue.isNull(item)) value = NullValue.INSTANCE;
+                    else if (compare(operand, item) == 0) { value = true; break; }
+                }
+            }
+            return sub.negated() && !NullValue.isNull(value) ? !((Boolean) value) : value;
+        }
         if (expression instanceof ColumnAst column) {
             return row.valueAt(input.columnIndex(column.table(), column.name()));
         }

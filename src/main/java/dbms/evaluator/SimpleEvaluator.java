@@ -28,9 +28,36 @@ import java.util.HashSet;
 import java.util.Set;
 
 public final class SimpleEvaluator implements Evaluator {
-    private final ExpressionEvaluator expressions = new ExpressionEvaluator();
+    private record Frame(Row row, Table shape) { }
+    private final List<Frame> outer;
+    private final Map<dbms.parser.ast.SelectAst, Plan> subqueries;
+    private Database currentDatabase;
+    private final ExpressionEvaluator expressions;
+
+    public SimpleEvaluator() { this(List.of(), Map.of()); }
+
+    private SimpleEvaluator(List<Frame> outer, Map<dbms.parser.ast.SelectAst, Plan> subqueries) {
+        this.outer = outer;
+        this.subqueries = subqueries;
+        expressions = new ExpressionEvaluator(new ExpressionEvaluator.Subqueries() {
+            public Object outer(dbms.parser.ast.OuterColumnAst column) {
+                return SimpleEvaluator.this.outer.get(column.depth() - 1).row().valueAt(column.index());
+            }
+            public Table run(dbms.parser.ast.SubqueryAst sub, Row row, Table input) {
+                List<Frame> frames = new ArrayList<>();
+                frames.add(new Frame(row, input));
+                frames.addAll(SimpleEvaluator.this.outer);
+                return new SimpleEvaluator(frames, SimpleEvaluator.this.subqueries)
+                        .evaluate(SimpleEvaluator.this.subqueries.get(sub.query()), currentDatabase);
+            }
+        });
+    }
 
     @Override public Table evaluate(Plan plan, Database database) {
+        currentDatabase = database;
+        if (plan instanceof SubqueriesPlan nested) {
+            return new SimpleEvaluator(outer, nested.queries()).evaluate(nested.input(), database);
+        }
         if (streams(plan)) return stream(plan, database);
         return run(plan, database);
     }
@@ -628,6 +655,9 @@ public final class SimpleEvaluator implements Evaluator {
 
     /** The output column for one select item. An alias names the column and keeps the type of what it wraps. */
     private Column projectedColumn(ExpressionAst expression, Table input) {
+        if (expression instanceof dbms.parser.ast.OuterColumnAst column) {
+            return outer.get(column.depth() - 1).shape().schema().get(column.index());
+        }
         if (expression instanceof AliasAst alias) {
             return new Column(alias.alias(), projectedColumn(alias.expression(), input).type());
         }
@@ -663,7 +693,7 @@ public final class SimpleEvaluator implements Evaluator {
         List<Column> schema = plan.columns().stream()
                 .map(column -> new Column(column.name(), column.type())).toList();
         Table table = new Table(schema, List.of());
-        database.addTable(plan.tableName(), table);
+        database.addTable(plan.tableName(), table, plan.constraints());
         return table;
     }
 

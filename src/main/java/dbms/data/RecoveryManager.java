@@ -18,7 +18,9 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.zip.CRC32;
 
@@ -48,21 +50,22 @@ final class RecoveryManager {
 
     /**
      * One durable change. A checkpoint replaces every earlier entry: it names every committed table, every index,
-     * the commit records, and the transaction counter.
+     * the constraints, the commit records, and the transaction counter.
      */
     record Entry(long transactionId, List<String> changes, List<TableImage> tables,
-                 Collection<IndexDefinition> indexes, boolean checkpoint, long transactionCounter,
-                 List<CommitRecord> history) {
+                 Collection<IndexDefinition> indexes, Map<String, TableConstraints> constraints,
+                 boolean checkpoint, long transactionCounter, List<CommitRecord> history) {
         Entry {
             changes = List.copyOf(changes);
             tables = List.copyOf(tables);
             indexes = List.copyOf(indexes);
+            constraints = Map.copyOf(constraints);
             history = List.copyOf(history);
         }
 
         Entry(long transactionId, List<String> changes, List<TableImage> tables,
-              Collection<IndexDefinition> indexes) {
-            this(transactionId, changes, tables, indexes, false, 0, List.of());
+              Collection<IndexDefinition> indexes, Map<String, TableConstraints> constraints) {
+            this(transactionId, changes, tables, indexes, constraints, false, 0, List.of());
         }
     }
 
@@ -200,6 +203,17 @@ final class RecoveryManager {
                 writeText(out, index.column());
                 out.writeBoolean(index.unique());
             }
+            out.writeInt(entry.constraints().size());
+            for (var definition : entry.constraints().entrySet()) {
+                writeText(out, definition.getKey());
+                writeColumns(out, definition.getValue().primaryKey());
+                out.writeInt(definition.getValue().foreignKeys().size());
+                for (var foreign : definition.getValue().foreignKeys()) {
+                    writeColumns(out, foreign.columns());
+                    writeText(out, foreign.parentTable());
+                    writeColumns(out, foreign.parentColumns());
+                }
+            }
             out.writeBoolean(entry.checkpoint());
             if (entry.checkpoint()) {
                 out.writeLong(entry.transactionCounter());
@@ -226,6 +240,16 @@ final class RecoveryManager {
         for (int i = in.readInt(); i > 0; i--) {
             indexes.add(new IndexDefinition(readText(in), readText(in), readText(in), in.readBoolean()));
         }
+        Map<String, TableConstraints> constraints = new LinkedHashMap<>();
+        for (int i = in.readInt(); i > 0; i--) {
+            String table = readText(in);
+            List<String> primary = readColumns(in);
+            List<TableConstraints.ForeignKey> foreign = new ArrayList<>();
+            for (int j = in.readInt(); j > 0; j--) {
+                foreign.add(new TableConstraints.ForeignKey(readColumns(in), readText(in), readColumns(in)));
+            }
+            constraints.put(table, new TableConstraints(primary, foreign));
+        }
         boolean checkpoint = in.readBoolean();
         long counter = 0;
         List<CommitRecord> history = List.of();
@@ -240,7 +264,18 @@ final class RecoveryManager {
             }
         }
         if (in.read() != -1) throw new IOException("Recovery entry has trailing bytes");
-        return new Entry(transactionId, changes, tables, indexes, checkpoint, counter, history);
+        return new Entry(transactionId, changes, tables, indexes, constraints, checkpoint, counter, history);
+    }
+
+    private static void writeColumns(DataOutputStream out, List<String> columns) throws IOException {
+        out.writeInt(columns.size());
+        for (String column : columns) writeText(out, column);
+    }
+
+    private static List<String> readColumns(DataInputStream in) throws IOException {
+        List<String> columns = new ArrayList<>();
+        for (int i = in.readInt(); i > 0; i--) columns.add(readText(in));
+        return columns;
     }
 
     /** Writes a table's name, schema, row count, and page list. The rows stay in the page file. */
