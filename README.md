@@ -73,12 +73,14 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - The terminal leaves an existing table in place. The window asks before replacing it
 - Export a table to CSV from the window or with `EXPORT <table> TO <csv-path>`
 - `CREATE TABLE name (col type, ...)` registers a new empty table
+- Columns are nullable by default. Declare a required column with `NOT NULL`, such as `CREATE TABLE people (id INT NOT NULL, name TEXT)`
+- INSERT rejects explicit NULL or omitted values for NOT NULL columns. UPDATE rejects setting a NOT NULL column to NULL. Omitted nullable columns receive NULL
 - `PRIMARY KEY` rejects duplicate keys and NULL in any key column. Declare it inline (`id INT PRIMARY KEY`) or at table level (`PRIMARY KEY (a, b)`); one primary key per table
 - `FOREIGN KEY (pid) REFERENCES parents(id)` and inline `pid INT REFERENCES parents(id)` require a matching parent row. Composite and self-referencing keys and named table constraints are supported
 - Foreign keys must name all parent primary-key columns in their declared order, with matching column types; the parent table must already exist (or be the table being created). Referenced column lists are required
-- A foreign key with NULL in any component is allowed. Parent updates and deletes that would leave a missing reference fail
+- A foreign key with NULL in any component is allowed unless another constraint prohibits NULL. Parent updates and deletes that would leave a missing reference fail
 - Constraints check the complete result of each statement immediately. A rejected statement keeps the previous rows; ROLLBACK restores rows and constraint definitions. Recovery logs preserve constraints
-- Cascading actions, explicit ON UPDATE/ON DELETE actions, deferred checks, standalone NOT NULL/UNIQUE/CHECK constraints, and ALTER TABLE constraints are not supported. Keys do not automatically create query indexes
+- Cascading actions, explicit ON UPDATE/ON DELETE actions, deferred checks, standalone UNIQUE/CHECK constraints, and ALTER TABLE constraints are not supported. Keys do not automatically create query indexes
 - Types are INTEGER/INT/BIGINT, DOUBLE/FLOAT/REAL, and TEXT/VARCHAR
 - INSERT and UPDATE reject a value that does not match the column type
 - `CREATE INDEX name ON table (column)` stores the name and builds the ordered index immediately
@@ -117,7 +119,9 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - SELECT columns or `*`, and SELECT DISTINCT
 - FROM one table, or a join of two named tables on one comparison: `SELECT ... FROM a JOIN b ON a.x = b.y`. The join can be `[INNER] JOIN`, `LEFT [OUTER] JOIN`, `RIGHT [OUTER] JOIN`, or `FULL [OUTER] JOIN`. The comparison can be `=`, `!=`, `<`, `<=`, `>`, or `>=`. Other joins (CROSS, NATURAL, comma, USING, more than one join) are rejected
 - An outer join keeps the unmatched rows of its preserved side: the left table for LEFT, the right table for RIGHT, both for FULL. Each unmatched row appears once, with NULL in every column of the other table. A row whose join key is NULL never matches, so it is kept as unmatched. Matched rows are returned as in an inner join, including duplicate matches. For example, `SELECT people.name, orders.item FROM people LEFT JOIN orders ON people.id = orders.person_id` lists a person with no orders once, with a NULL item
-- WHERE with one comparison (`= != > >= < <=`) or a boolean expression (AND/OR/NOT, BETWEEN). NULL makes a comparison unknown and the row is dropped
+- WHERE with one comparison (`= != > >= < <=`) or a boolean expression (AND/OR/NOT, BETWEEN)
+- Comparisons involving NULL evaluate to unknown, including `= NULL` and `!= NULL`. WHERE keeps only rows for which the predicate is true
+- `IS NULL` and `IS NOT NULL` test whether a value is missing and return true or false, never unknown. Use these instead of comparing a value directly to NULL
 - WHERE supports single-column `IN (SELECT ...)` and `NOT IN (SELECT ...)`, plus `EXISTS (SELECT ...)` and `NOT EXISTS (SELECT ...)`. Subqueries can nest and reference columns in enclosing queries; the nearest matching scope wins and ambiguous references error
 - Empty IN results are false (NOT IN is true), including for a NULL operand. Duplicate values do not duplicate outer rows. A match wins over NULL values; otherwise a NULL operand or a NULL in a nonempty subquery makes IN and NOT IN unknown. EXISTS tests whether any rows were returned, including rows containing NULL
 - Subqueries use nested evaluation for each outer row, without index or join cost optimization. A subquery can use the table aliases above
@@ -233,7 +237,7 @@ SELECT name FROM people ORDER BY id;
 - Scalar subqueries, subqueries outside WHERE, subqueries in FROM, CTEs, grouping sets/ROLLUP, windows
 - UNION, arithmetic, LIKE, IN with a literal list
 - DDL other than CREATE TABLE, CREATE INDEX, and DROP INDEX
-- CREATE TABLE extras other than the keys above: type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
+- CREATE TABLE extras other than the constraints above: type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
 
 ## Sample datasets
 

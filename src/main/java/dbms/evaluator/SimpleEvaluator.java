@@ -167,7 +167,7 @@ public final class SimpleEvaluator implements Evaluator {
         return updated;
     }
 
-    /** NULL fits any column. INTEGER takes whole numbers, DOUBLE takes numbers, TEXT takes strings. */
+    /** NULL fits any column type; schema constraints are checked separately. INTEGER takes whole numbers, DOUBLE takes numbers, TEXT takes strings. */
     private void checkType(Column column, Object value) {
         if (NullValue.isNull(value)) return;
         boolean matches = switch (column.type()) {
