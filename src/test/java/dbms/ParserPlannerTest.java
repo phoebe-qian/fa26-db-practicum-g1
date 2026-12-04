@@ -266,7 +266,6 @@ class ParserPlannerTest {
                 "CREATE TABLE t (a INT, A INT)",              // duplicate, case-insensitive
                 "CREATE TABLE t (a BOOLEAN)",                 // unsupported type
                 "CREATE TABLE t (a DATE)",
-                "CREATE TABLE t (a INT NOT NULL)",            // constraints
                 "CREATE TABLE t (a VARCHAR(20))",             // type parameters
                 "CREATE TABLE t (a DECIMAL(10, 2))",
                 "CREATE TABLE IF NOT EXISTS t (a INT)",

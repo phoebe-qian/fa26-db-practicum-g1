@@ -425,10 +425,21 @@ public final class JSqlParserAdapter implements SqlParser {
         }
         List<ColumnDefinitionAst> columns = new ArrayList<>();
         List<String> primary = new ArrayList<>();
+        List<String> notNull = new ArrayList<>();
         List<TableConstraints.ForeignKey> foreign = new ArrayList<>();
         Set<String> names = new HashSet<>();
         for (ColumnDefinition definition : create.getColumnDefinitions()) {
             List<String> specs = definition.getColumnSpecs();
+            if (specs != null) {
+                specs = new ArrayList<>(specs);
+                for (int i = 0; i + 1 < specs.size(); i++) {
+                    if (specs.get(i).equalsIgnoreCase("NOT") && specs.get(i + 1).equalsIgnoreCase("NULL")) {
+                        notNull.add(definition.getColumnName());
+                        specs.subList(i, i + 2).clear();
+                        break;
+                    }
+                }
+            }
             if (specs != null && !specs.isEmpty()) {
                 if (specs.size() == 2 && specs.get(0).equalsIgnoreCase("PRIMARY")
                         && specs.get(1).equalsIgnoreCase("KEY")) {
@@ -472,7 +483,7 @@ public final class JSqlParserAdapter implements SqlParser {
                 } else throw unsupported("Only PRIMARY KEY and FOREIGN KEY constraints are supported");
             }
         }
-        return new CreateTableAst(create.getTable().getName(), columns, new TableConstraints(primary, foreign));
+        return new CreateTableAst(create.getTable().getName(), columns, new TableConstraints(primary, foreign, notNull));
     }
 
     private AstNode createIndex(CreateIndex create) {

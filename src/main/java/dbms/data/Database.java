@@ -605,6 +605,18 @@ public final class Database implements AutoCloseable {
     /** Validate the complete prospective state before installing any rows or definitions. */
     private void validateConstraints(String changedName, Table changed,
                                      Map<String, TableConstraints> candidate) {
+        TableConstraints changedDefinition = candidate.get(changedName);
+        if (changedDefinition != null) {
+            for (String column : changedDefinition.notNull()) {
+                int position = changed.columnIndex(column);
+                for (Row row : changed.rows()) {
+                    if (NullValue.isNull(row.valueAt(position))) {
+                        throw new IllegalArgumentException("NOT NULL rejects NULL in column: " + column);
+                    }
+                }
+            }
+        }
+
         for (var entry : candidate.entrySet()) {
             TableConstraints definition = entry.getValue();
             boolean changedChild = entry.getKey().equals(changedName);

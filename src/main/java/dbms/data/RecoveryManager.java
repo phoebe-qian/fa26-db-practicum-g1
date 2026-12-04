@@ -224,6 +224,16 @@ final class RecoveryManager {
                     for (String change : record.changes()) writeText(out, change);
                 }
             }
+            // Append nullability only when needed, so existing recovery entries remain readable.
+            var required = entry.constraints().entrySet().stream()
+                    .filter(definition -> !definition.getValue().notNull().isEmpty()).toList();
+            if (!required.isEmpty()) {
+                out.writeInt(required.size());
+                for (var definition : required) {
+                    writeText(out, definition.getKey());
+                    writeColumns(out, definition.getValue().notNull());
+                }
+            }
         }
         return bytes.toByteArray();
     }
@@ -261,6 +271,19 @@ final class RecoveryManager {
                 List<String> recordChanges = new ArrayList<>();
                 for (int c = in.readInt(); c > 0; c--) recordChanges.add(readText(in));
                 history.add(new CommitRecord(id, recordChanges));
+            }
+        }
+        if (in.available() > 0) {
+            int count = in.readInt();
+            if (count <= 0 || count > constraints.size()) throw new IOException("Invalid NOT NULL definitions");
+            for (int i = 0; i < count; i++) {
+                String table = readText(in);
+                TableConstraints definition = constraints.get(table);
+                List<String> notNull = readColumns(in);
+                if (definition == null || !definition.notNull().isEmpty() || notNull.isEmpty()) {
+                    throw new IOException("Invalid NOT NULL definition for " + table);
+                }
+                constraints.put(table, new TableConstraints(definition.primaryKey(), definition.foreignKeys(), notNull));
             }
         }
         if (in.read() != -1) throw new IOException("Recovery entry has trailing bytes");
