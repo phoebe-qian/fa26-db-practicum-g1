@@ -16,28 +16,29 @@ mvn -q exec:java -Dexec.args="--csv data/sample-5-ppl.csv"
 mvn -q exec:java -Dexec.args="--recovery-log db.log"
 ```
 
-Window:
+`db.log.pages` is the page file for that log. Both survive the process. Window:
 
 ```
 mvn -q exec:java -Dexec.args="--gui"
 mvn -q exec:java -Dexec.args="--gui --csv data/sample-5-ppl.csv"
+mvn -q exec:java -Dexec.args="--gui --recovery-log db.log"
 ```
 
-Leave off `--csv` and nothing is loaded: there is no `data` table. **Run next** runs the first statement and removes it from the box. **Run all** runs every statement, and after an error leaves only the statements that had not run yet. **Clear** erases the history and puts the database back to the tables loaded at startup. In the terminal, quote paths that contain spaces:
+Leave off `--csv` and nothing is loaded: there is no `data` table. **Run next** runs the first statement and removes it from the box. **Run all** runs every statement, and after an error leaves only the statements that had not run yet. Without a recovery log, **Clear** erases the history and puts the database back to the tables loaded at startup. With a recovery log, **Clear** erases the history and rolls back an open transaction. Committed tables, rows, and indexes stay in `db.log` and `db.log.pages`. In the terminal, quote paths that contain spaces:
 
 ```
 IMPORT "data/sample-5-ppl.csv" TO people
 EXPORT people TO "data/export.csv"
 ```
 
-The terminal and window use a temporary page file and a 64-page buffer pool (256 KB of cached page data).
+Without `--recovery-log`, the terminal and window use a temporary page file and a 64-page buffer pool (256 KB of cached page data).
 Use `--buffer-pages <positive count>` to change its capacity, for example:
 
 ```
 mvn -q exec:java -Dexec.args="--buffer-pages 2 --csv data/sample-5-ppl.csv"
 ```
 
-The page file is deleted on normal session close. Without `--recovery-log`, tables do not survive a restart; use EXPORT to save them.
+Without `--recovery-log`, the page file is deleted on normal session close and tables do not survive a restart; use EXPORT to save them. With `--recovery-log <path>`, the page file is `<path>.pages`. A clean exit compacts the log and leaves both files in place.
 
 ## Issues, branches, and PRs
 
@@ -98,15 +99,18 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - ROLLBACK restores index definitions as well as rows
 - Changes outside a transaction add no committed record
 - A second BEGIN, savepoints, and other transaction forms error
-- `--recovery-log <path>` in the terminal forces each COMMIT, and each change outside a transaction, to that file before it takes effect
-- Starting again with the same path brings back those tables, rows, indexes, and committed records
+- `--recovery-log <path>` in the terminal and the window opens `<path>.pages` and forces each COMMIT, and each change outside a transaction, to that log after the changed pages are flushed and before the change is installed
+- Starting again with the same path brings back those tables, rows, indexes, and committed records from `<path>.pages`, without loading the CSV again
 - A transaction not committed by the crash is gone
 - A torn last entry is ignored
 - Damage earlier in the file is an error
-- A recovered `data` table is kept over `--csv`
-- Each recovery entry stores whole copies of the tables it changed
-- The recovery file is never compacted
-- One process at a time can use a log
+- A bad checksum on a page in the latest committed page list fails recovery. A bad checksum on any other page is left unused
+- A recovered `data` table is kept over `--csv` in the terminal and the window
+- Each recovery entry stores, for every table it changed, the name, the schema, the row count, and the page list. It does not store the rows
+- Closing the terminal or the window, or an explicit checkpoint, replaces the log with one checkpoint of the committed tables, rows, indexes, and commit records. The previous log stays until that replacement is complete, and the log is smaller afterwards
+- A crash during a page write, a checkpoint, or the log replacement keeps every commit the log had already acknowledged
+- One process at a time can open a log. A second open is rejected
+- With a recovery log, **Clear** rolls back an open transaction and does not remove committed tables, rows, indexes, or either file. Without one, **Clear** returns to the tables loaded at startup
 
 **Queries**
 
@@ -185,8 +189,8 @@ Unless the issue says otherwise, "support this" means the database does it, not 
 - ROLLBACK restores those pages and rebuilds indexes from them, so each entry names the same page and slot as before BEGIN
 - Pages no longer needed by the catalog or the open transaction are recycled
 - COMMIT keeps the new version and the in-memory commit record
-- The page file is deleted when the session closes
-- `--recovery-log` stores copies of changed tables, not pages
+- Without `--recovery-log`, the page file is deleted when the session closes. With it, `<path>.pages` is kept and is the copy the log's page lists name
+- `--recovery-log` stores page lists, not copies of the changed tables. A clean close compacts the log
 - `Database.temporary(capacity)` and `new Database(pageStore, capacity)` are page-backed. The database owns and closes that store
 - `new Database()` stays in memory
 - `bufferStatistics()` reports hits, misses, evictions, writes, and occupancy for a page-backed database
@@ -230,7 +234,6 @@ SELECT name FROM people ORDER BY id;
 - UNION, arithmetic, LIKE, IN with a literal list
 - DDL other than CREATE TABLE, CREATE INDEX, and DROP INDEX
 - CREATE TABLE extras other than the keys above: type lengths like VARCHAR(20), IF NOT EXISTS, AS SELECT
-- Persistence other than `--recovery-log`, and `--recovery-log` in the window
 
 ## Sample datasets
 

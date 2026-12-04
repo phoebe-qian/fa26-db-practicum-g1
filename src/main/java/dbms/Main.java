@@ -28,7 +28,7 @@ public final class Main {
         if (launch.gui()) {
             SwingUtilities.invokeLater(() -> {
                 try {
-                    new DbGui(launch.csv(), launch.bufferPages()).setVisible(true);
+                    new DbGui(launch.csv(), launch.bufferPages(), launch.recoveryLog()).setVisible(true);
                 } catch (IOException e) {
                     throw new RuntimeException("Unable to initialize database GUI", e);
                 }
@@ -36,20 +36,28 @@ public final class Main {
             return;
         }
 
-        try (Database database = Database.temporary(launch.bufferPages())) {
-            runTerminal(database, launch.csv(), launch.recoveryLog());
+        Database database;
+        try {
+            database = openSession(launch.recoveryLog(), launch.bufferPages());
+        } catch (IOException failure) {
+            System.err.println("Error: " + failure.getMessage());
+            return;
         }
+        try (Database open = database) {
+            runTerminal(open, launch.csv(), launch.recoveryLog());
+        }
+    }
+
+    /** The page-backed session both the terminal and the window open. */
+    static Database openSession(Path recoveryLog, int bufferPages) throws IOException {
+        if (recoveryLog == null) return Database.temporary(bufferPages);
+        return Database.open(recoveryLog, bufferPages);
     }
 
     private static void runTerminal(Database database, Path csvPath, Path recoveryLog) throws IOException {
         if (recoveryLog != null) {
-            try {
-                database.recover(recoveryLog);
-            } catch (IOException failure) {
-                System.err.println("Error: " + failure.getMessage());
-                return;
-            }
-            System.out.println("Recovered tables " + database.tableNames() + " from " + recoveryLog + ".");
+            System.out.println("Recovered tables " + database.tableNames() + " from " + recoveryLog
+                    + ". Page file " + Database.pageFile(recoveryLog) + ".");
         }
         // A recovered 'data' table is newer than the CSV it first came from.
         boolean loadCsv = csvPath != null && !database.hasTable("data");
@@ -199,13 +207,13 @@ public final class Main {
     }
 
     /** The parsed command line. A null path means that option was left off. */
-    private record Launch(boolean gui, Path csv, int bufferPages, Path recoveryLog) {}
+    record Launch(boolean gui, Path csv, int bufferPages, Path recoveryLog) {}
 
     /**
-     * {@code --csv} and {@code --recovery-log} are optional. Without them, the database starts with no tables and
-     * lives only in memory. The window's Clear button resets the database, so it does not take a recovery log.
+     * {@code --csv} and {@code --recovery-log} are optional. Without them, the database uses a temporary page file.
+     * With a recovery log, the terminal and the window open {@code <path>.pages} and restore committed work.
      */
-    private static Launch launch(String[] args) {
+    static Launch launch(String[] args) {
         boolean gui = false;
         Path csv = null;
         int bufferPages = 64;
@@ -225,7 +233,6 @@ public final class Main {
                 throw usage();
             }
         }
-        if (gui && recoveryLog != null) throw new IllegalArgumentException("--recovery-log works only in the terminal");
         return new Launch(gui, csv, bufferPages, recoveryLog);
     }
 

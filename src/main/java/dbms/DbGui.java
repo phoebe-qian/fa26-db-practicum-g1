@@ -27,6 +27,7 @@ import java.util.Map;
 public final class DbGui extends JFrame {
     private final Database database;
     private final Path launchedCsv;
+    private final Path recoveryLog;
     private final Map<String, Table> launched;
     private final SqlParser parser = new JSqlParserAdapter();
     private final Planner planner = new CostBasedPlanner();
@@ -36,9 +37,10 @@ public final class DbGui extends JFrame {
     private final HistoryView history = new HistoryView();
     private final PlanTreePanel planTree = new PlanTreePanel();
 
-    public DbGui(Path csvPath, int bufferPages) throws IOException {
+    public DbGui(Path csvPath, int bufferPages, Path recoveryLog) throws IOException {
         super("Mini DB Demo");
-        database = Database.temporary(bufferPages);
+        this.recoveryLog = recoveryLog;
+        database = Main.openSession(recoveryLog, bufferPages);
         setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
         addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent event) {
@@ -55,21 +57,32 @@ public final class DbGui extends JFrame {
         setLocationRelativeTo(null);
 
         launchedCsv = csvPath;
+        boolean loadedCsv = false;
         try {
-            if (csvPath != null) loadCsv(csvPath);
+            if (csvPath != null && !database.hasTable("data")) {
+                loadCsv(csvPath);
+                loadedCsv = true;
+            }
+            launched = database.capture();
         } catch (IOException | RuntimeException e) {
             try { database.close(); } catch (IOException cleanup) { e.addSuppressed(cleanup); }
             dispose();
             throw e;
         }
-        launched = database.capture();
         buildUi();
-        showStartup();
+        showStartup(loadedCsv);
     }
 
-    /** The same line shown at launch. Empty when the window started with no CSV. */
-    private void showStartup() {
-        history.showStartup(launchedCsv == null ? null : "Loaded 'data' from " + launchedCsv);
+    /** The same line shown at launch. Empty when the window started with no CSV and no recovery log. */
+    private void showStartup(boolean loadedCsv) {
+        if (recoveryLog != null) {
+            String message = "Recovered tables " + database.tableNames() + " from " + recoveryLog
+                    + ". Page file " + Database.pageFile(recoveryLog) + ".";
+            if (loadedCsv) message += " Loaded 'data' from " + launchedCsv + ".";
+            history.showStartup(message);
+            return;
+        }
+        history.showStartup(loadedCsv ? "Loaded 'data' from " + launchedCsv : null);
     }
 
     private void buildUi() {
@@ -192,7 +205,12 @@ public final class DbGui extends JFrame {
         }
         history.clear();
         planTree.setPlan(null);
-        showStartup();
+        if (recoveryLog != null) {
+            history.showStartup("Cleared the history. Committed tables, rows, and indexes stay in " + recoveryLog
+                    + " and " + Database.pageFile(recoveryLog) + ".");
+            return;
+        }
+        showStartup(launchedCsv != null);
     }
 
     private void uploadCsv() {

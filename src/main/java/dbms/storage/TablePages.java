@@ -148,6 +148,36 @@ public final class TablePages implements AutoCloseable {
         return new Cursor(reference);
     }
 
+    /**
+     * Registers page lists that are already in the file. Each listed page is read, and a bad checksum fails.
+     * A page the lists do not name is reusable when its checksum matches, and left unused when it does not.
+     */
+    public void install(Collection<Reference> committed) throws IOException {
+        requireOpen();
+        Set<Long> used = new HashSet<>();
+        for (Reference reference : committed) {
+            versions.add(reference);
+            used.addAll(reference.pages());
+            read(reference);
+        }
+        if (!(store instanceof FilePageStore files)) return;
+        for (long id = 0; id < files.pageCount(); id++) {
+            if (used.contains(id)) continue;
+            try {
+                store.readPage(id);
+                freePages.add(id);
+            } catch (IOException ignored) {
+                // A torn page that no committed list names is an unpublished version.
+            }
+        }
+    }
+
+    /** Writes every dirty page and forces the store. */
+    public void flush() throws IOException {
+        requireOpen();
+        pool.flushAll();
+    }
+
     /** Retain current and transaction-snapshot versions; recycle all other pages. */
     public void retain(Collection<Reference> retained) {
         requireOpen();

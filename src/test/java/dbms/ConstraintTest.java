@@ -128,8 +128,7 @@ class ConstraintTest {
 
     @Test void recoveryKeepsConstraintsAndDiscardsRolledBackDefinitions() throws Exception {
         Path log = directory.resolve("constraints.log");
-        try (Database database = Database.temporary(1)) {
-            database.recover(log);
+        try (Database database = Database.open(log, 1)) {
             run(database, "BEGIN");
             run(database, "CREATE TABLE parents (id INT PRIMARY KEY)");
             run(database, "INSERT INTO parents VALUES (1)");
@@ -144,8 +143,7 @@ class ConstraintTest {
             run(database, "DELETE FROM child");
             run(database, "ROLLBACK");
         }
-        try (Database database = Database.temporary(1)) {
-            database.recover(log);
+        try (Database database = Database.open(log, 1)) {
             assertFalse(database.hasTable("gone"));
             rejectUnchanged(database, "INSERT INTO extra VALUES (2, 1)");
             rejectUnchanged(database, "INSERT INTO extra VALUES (3, 99)");

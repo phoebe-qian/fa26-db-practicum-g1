@@ -13,6 +13,7 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -24,21 +25,49 @@ import java.util.function.Consumer;
 import java.util.zip.CRC32;
 
 /**
- * A redo-only write-ahead log on disk. Each entry holds the after-image of whatever one committed change touched,
- * and reaches the disk before the database installs that change. Uncommitted work is never written, so recovery
- * only replays entries and has nothing to undo.
+ * A redo-only write-ahead log on disk. Each entry names the pages of the tables it changed. Those pages are flushed
+ * before the entry is appended, and the append reaches disk before the database installs the change. Uncommitted
+ * work is never written, so recovery only replays entries and has nothing to undo.
  */
 final class RecoveryManager {
     /** The transaction id of an entry for a single change made outside any transaction. */
     static final long NO_TRANSACTION = 0;
 
-    private static final byte[] MAGIC = "DBRLOG1\n".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] MAGIC = "DBRLOG2\n".getBytes(StandardCharsets.US_ASCII);
     /** An entry's frame: its payload size (int) and the payload's CRC-32 (long). */
     private static final int FRAME_BYTES = Integer.BYTES + Long.BYTES;
 
-    /** One durable change: the tables it touched, every index definition after it, and its commit record's data. */
-    record Entry(long transactionId, List<String> changes, Map<String, Table> tables,
-                 Collection<IndexDefinition> indexes, Map<String, TableConstraints> constraints) {}
+    /** Set by the checkpoint-failure test. The side file is written and the live log is left untouched. */
+    static volatile boolean failBeforeReplace;
+
+    /** One changed table: its schema, its row count, and its pages, heap pages first and then overflow pages. */
+    record TableImage(String name, List<Column> schema, int rowCount, List<Long> pages) {
+        TableImage {
+            schema = List.copyOf(schema);
+            pages = List.copyOf(pages);
+        }
+    }
+
+    /**
+     * One durable change. A checkpoint replaces every earlier entry: it names every committed table, every index,
+     * the constraints, the commit records, and the transaction counter.
+     */
+    record Entry(long transactionId, List<String> changes, List<TableImage> tables,
+                 Collection<IndexDefinition> indexes, Map<String, TableConstraints> constraints,
+                 boolean checkpoint, long transactionCounter, List<CommitRecord> history) {
+        Entry {
+            changes = List.copyOf(changes);
+            tables = List.copyOf(tables);
+            indexes = List.copyOf(indexes);
+            constraints = Map.copyOf(constraints);
+            history = List.copyOf(history);
+        }
+
+        Entry(long transactionId, List<String> changes, List<TableImage> tables,
+              Collection<IndexDefinition> indexes, Map<String, TableConstraints> constraints) {
+            this(transactionId, changes, tables, indexes, constraints, false, 0, List.of());
+        }
+    }
 
     private final Path path;
     /** The bytes known to be good; anything past this is left over from a torn or failed write. */
@@ -105,6 +134,23 @@ final class RecoveryManager {
                 .putInt(payload.length).putLong(crc(payload)).put(payload).flip());
     }
 
+    /**
+     * Replaces the log with one checkpoint entry. The new log is forced to a side file first. A crash before the
+     * replacement leaves the previous log, and every commit it acknowledged, in place.
+     */
+    void checkpoint(Entry entry) throws IOException {
+        if (!entry.checkpoint()) throw new IllegalArgumentException("Checkpoint entry required");
+        byte[] payload = encode(entry);
+        Path side = path.resolveSibling(path.getFileName().toString() + ".checkpoint");
+        writeComplete(side, payload);
+        if (failBeforeReplace) {
+            failBeforeReplace = false;
+            throw new IOException("Checkpoint stopped before replacing " + path);
+        }
+        Files.move(side, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        length = MAGIC.length + FRAME_BYTES + payload.length;
+    }
+
     /** Replaces whatever follows the good bytes with {@code bytes}, so a failed write cannot hide later entries. */
     private void write(ByteBuffer bytes) throws IOException {
         int size = bytes.remaining();
@@ -121,6 +167,19 @@ final class RecoveryManager {
         length += size;
     }
 
+    /** Writes a finished log and forces it. The caller replaces the live log only after this returns. */
+    private static void writeComplete(Path side, byte[] payload) throws IOException {
+        ByteBuffer bytes = ByteBuffer.allocate(MAGIC.length + FRAME_BYTES + payload.length);
+        bytes.put(MAGIC).putInt(payload.length).putLong(crc(payload)).put(payload).flip();
+        try (FileChannel channel = FileChannel.open(side, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                StandardOpenOption.TRUNCATE_EXISTING)) {
+            while (bytes.hasRemaining()) {
+                if (channel.write(bytes) == 0) throw new IOException("Checkpoint write made no progress");
+            }
+            channel.force(true);
+        }
+    }
+
     /** The CRC-32 of {@code bytes}. */
     private static long crc(byte[] bytes) {
         CRC32 crc = new CRC32();
@@ -128,7 +187,7 @@ final class RecoveryManager {
         return crc.getValue();
     }
 
-    /** The entry as bytes. A row value of an unknown type is an error, so nothing partial reaches the log. */
+    /** The entry as bytes. */
     private static byte[] encode(Entry entry) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(bytes)) {
@@ -136,10 +195,7 @@ final class RecoveryManager {
             out.writeInt(entry.changes().size());
             for (String change : entry.changes()) writeText(out, change);
             out.writeInt(entry.tables().size());
-            for (Map.Entry<String, Table> table : entry.tables().entrySet()) {
-                writeText(out, table.getKey());
-                writeTable(out, table.getValue());
-            }
+            for (TableImage table : entry.tables()) writeTable(out, table);
             out.writeInt(entry.indexes().size());
             for (IndexDefinition index : entry.indexes()) {
                 writeText(out, index.name());
@@ -158,6 +214,16 @@ final class RecoveryManager {
                     writeColumns(out, foreign.parentColumns());
                 }
             }
+            out.writeBoolean(entry.checkpoint());
+            if (entry.checkpoint()) {
+                out.writeLong(entry.transactionCounter());
+                out.writeInt(entry.history().size());
+                for (CommitRecord record : entry.history()) {
+                    out.writeLong(record.transactionId());
+                    out.writeInt(record.changes().size());
+                    for (String change : record.changes()) writeText(out, change);
+                }
+            }
         }
         return bytes.toByteArray();
     }
@@ -168,26 +234,37 @@ final class RecoveryManager {
         long transactionId = in.readLong();
         List<String> changes = new ArrayList<>();
         for (int i = in.readInt(); i > 0; i--) changes.add(readText(in));
-        Map<String, Table> tables = new LinkedHashMap<>();
-        for (int i = in.readInt(); i > 0; i--) tables.put(readText(in), readTable(in));
+        List<TableImage> tables = new ArrayList<>();
+        for (int i = in.readInt(); i > 0; i--) tables.add(readTable(in));
         List<IndexDefinition> indexes = new ArrayList<>();
         for (int i = in.readInt(); i > 0; i--) {
             indexes.add(new IndexDefinition(readText(in), readText(in), readText(in), in.readBoolean()));
         }
-        // Older entries end after the index definitions.
         Map<String, TableConstraints> constraints = new LinkedHashMap<>();
-        if (in.available() > 0) {
+        for (int i = in.readInt(); i > 0; i--) {
+            String table = readText(in);
+            List<String> primary = readColumns(in);
+            List<TableConstraints.ForeignKey> foreign = new ArrayList<>();
+            for (int j = in.readInt(); j > 0; j--) {
+                foreign.add(new TableConstraints.ForeignKey(readColumns(in), readText(in), readColumns(in)));
+            }
+            constraints.put(table, new TableConstraints(primary, foreign));
+        }
+        boolean checkpoint = in.readBoolean();
+        long counter = 0;
+        List<CommitRecord> history = List.of();
+        if (checkpoint) {
+            counter = in.readLong();
+            history = new ArrayList<>();
             for (int i = in.readInt(); i > 0; i--) {
-                String table = readText(in);
-                List<String> primary = readColumns(in);
-                List<TableConstraints.ForeignKey> foreign = new ArrayList<>();
-                for (int j = in.readInt(); j > 0; j--) {
-                    foreign.add(new TableConstraints.ForeignKey(readColumns(in), readText(in), readColumns(in)));
-                }
-                constraints.put(table, new TableConstraints(primary, foreign));
+                long id = in.readLong();
+                List<String> recordChanges = new ArrayList<>();
+                for (int c = in.readInt(); c > 0; c--) recordChanges.add(readText(in));
+                history.add(new CommitRecord(id, recordChanges));
             }
         }
-        return new Entry(transactionId, changes, tables, indexes, constraints);
+        if (in.read() != -1) throw new IOException("Recovery entry has trailing bytes");
+        return new Entry(transactionId, changes, tables, indexes, constraints, checkpoint, counter, history);
     }
 
     private static void writeColumns(DataOutputStream out, List<String> columns) throws IOException {
@@ -201,65 +278,32 @@ final class RecoveryManager {
         return columns;
     }
 
-    /** Writes a table's schema and then its rows. */
-    private static void writeTable(DataOutputStream out, Table table) throws IOException {
+    /** Writes a table's name, schema, row count, and page list. The rows stay in the page file. */
+    private static void writeTable(DataOutputStream out, TableImage table) throws IOException {
+        writeText(out, table.name());
         out.writeInt(table.schema().size());
         for (Column column : table.schema()) {
             writeText(out, column.name());
             writeText(out, column.type().name());
         }
-        out.writeInt(table.rows().size());
-        for (Row row : table.rows()) {
-            for (Object value : row.values()) writeValue(out, value);
-        }
+        out.writeInt(table.rowCount());
+        out.writeInt(table.pages().size());
+        for (long page : table.pages()) out.writeLong(page);
     }
 
     /** Reads back what {@link #writeTable} wrote. */
-    private static Table readTable(DataInputStream in) throws IOException {
+    private static TableImage readTable(DataInputStream in) throws IOException {
+        String name = readText(in);
         int width = in.readInt();
+        if (width < 0) throw new IOException("Negative schema width in recovery log");
         List<Column> schema = new ArrayList<>();
         for (int i = 0; i < width; i++) schema.add(new Column(readText(in), ColumnType.valueOf(readText(in))));
-        List<Row> rows = new ArrayList<>();
-        for (int i = in.readInt(); i > 0; i--) {
-            List<Object> values = new ArrayList<>(width);
-            for (int column = 0; column < width; column++) values.add(readValue(in));
-            rows.add(new Row(values));
-        }
-        return new Table(schema, rows);
-    }
-
-    /** Writes one row value as a type tag and then the value. */
-    private static void writeValue(DataOutputStream out, Object value) throws IOException {
-        if (NullValue.isNull(value)) {
-            out.writeByte('N');
-        } else if (value instanceof Long number) {
-            out.writeByte('L');
-            out.writeLong(number);
-        } else if (value instanceof Double number) {
-            out.writeByte('D');
-            out.writeDouble(number);
-        } else if (value instanceof String text) {
-            out.writeByte('S');
-            writeText(out, text);
-        } else if (value instanceof Boolean flag) {
-            out.writeByte('B');
-            out.writeBoolean(flag);
-        } else {
-            throw new IllegalArgumentException("Cannot log a value of type " + value.getClass().getName());
-        }
-    }
-
-    /** Reads back what {@link #writeValue} wrote. */
-    private static Object readValue(DataInputStream in) throws IOException {
-        byte tag = in.readByte();
-        return switch (tag) {
-            case 'N' -> NullValue.INSTANCE;
-            case 'L' -> in.readLong();
-            case 'D' -> in.readDouble();
-            case 'S' -> readText(in);
-            case 'B' -> in.readBoolean();
-            default -> throw new IOException("Unknown value tag in recovery log: " + tag);
-        };
+        int rowCount = in.readInt();
+        int pageCount = in.readInt();
+        if (rowCount < 0 || pageCount < 0) throw new IOException("Negative page list in recovery log");
+        List<Long> pages = new ArrayList<>(pageCount);
+        for (int i = 0; i < pageCount; i++) pages.add(in.readLong());
+        return new TableImage(name, schema, rowCount, pages);
     }
 
     /** Writes UTF-8 text with its length, which unlike writeUTF has no 64 KB limit. */

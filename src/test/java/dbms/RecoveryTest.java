@@ -29,11 +29,15 @@ class RecoveryTest {
         return new SimpleEvaluator().evaluate(new SimplePlanner().plan(ast, database), database);
     }
 
-    /** A new database rebuilt from the log, as after a restart. */
+    /** A new database rebuilt from the log and its page file, as after a restart. */
     private static Database recovered(Path log) throws IOException {
-        Database database = new Database();
-        database.recover(log);
-        return database;
+        return Database.open(log, 8);
+    }
+
+    /** Drops {@code previous} the way a crash does, then opens the log again. */
+    private static Database reopen(Database previous, Path log) throws IOException {
+        previous.abandon();
+        return recovered(log);
     }
 
     /** A durable database whose log already holds table people with the row Ada. */
@@ -63,10 +67,11 @@ class RecoveryTest {
         run(database, "UPDATE people SET age = 31 WHERE name = 'Ada'");
         run(database, "COMMIT");
 
-        Database after = recovered(log);
+        List<CommitRecord> records = database.log();
+        Database after = reopen(database, log);
 
         assertEquals(List.of(row("Ada", 31L), row("Lin", 20L)), rows(after));
-        assertEquals(database.log(), after.log());
+        assertEquals(records, after.log());
         assertEquals(1, after.log().size());
     }
 
@@ -79,7 +84,7 @@ class RecoveryTest {
         run(database, "CREATE TABLE pets (name TEXT)");
         run(database, "ROLLBACK");
 
-        Database after = recovered(log);
+        Database after = reopen(database, log);
 
         assertEquals(List.of(row("Ada", 30L)), rows(after));
         assertTrue(after.log().isEmpty());
@@ -96,7 +101,7 @@ class RecoveryTest {
         run(database, "BEGIN");
         run(database, "INSERT INTO people VALUES ('Cy', 40)");
 
-        Database after = recovered(log);
+        Database after = reopen(database, log);
 
         assertEquals(List.of(row("Ada", 30L), row("Lin", 20L)), rows(after));
         assertEquals(1, after.log().size());
@@ -109,7 +114,7 @@ class RecoveryTest {
         Database database = people(log);
         run(database, "UPDATE people SET age = 31");
 
-        Database after = recovered(log);
+        Database after = reopen(database, log);
 
         assertEquals(List.of(row("Ada", 31L)), rows(after));
         assertTrue(after.log().isEmpty());
@@ -123,12 +128,12 @@ class RecoveryTest {
         run(database, "INSERT INTO people VALUES ('Lin', 20)");
         run(database, "COMMIT");
 
-        Database second = recovered(log);
+        Database second = reopen(database, log);
         run(second, "BEGIN");
         run(second, "DELETE FROM people WHERE name = 'Ada'");
         run(second, "COMMIT");
 
-        Database third = recovered(log);
+        Database third = reopen(second, log);
         assertEquals(List.of(row("Lin", 20L)), rows(third));
         assertEquals(2, third.log().size());
         assertTrue(third.log().get(0).transactionId() < third.log().get(1).transactionId());
@@ -142,7 +147,7 @@ class RecoveryTest {
         run(database, "CREATE INDEX by_age ON people (age)");
         run(database, "DROP INDEX by_age");
 
-        Database after = recovered(log);
+        Database after = reopen(database, log);
 
         assertEquals("by_name", after.indexName("people", "name").orElseThrow());
         assertTrue(after.index("people", "name").isPresent());
@@ -158,7 +163,7 @@ class RecoveryTest {
         run(database, "CREATE INDEX by_age ON people (age)");
         run(database, "COMMIT");
 
-        assertTrue(recovered(log).index("people", "age").isPresent());
+        assertTrue(reopen(database, log).index("people", "age").isPresent());
     }
 
     /** Every kind of row value comes back with its type, including a NULL and text over the writeUTF limit. */
@@ -168,9 +173,10 @@ class RecoveryTest {
                 List.of(new Column("a", ColumnType.INTEGER), new Column("b", ColumnType.DOUBLE),
                         new Column("c", ColumnType.TEXT), new Column("d", ColumnType.TEXT), new Column("e", ColumnType.TEXT)),
                 List.of(new Row(List.of(7L, 1.5, "é".repeat(40_000), NullValue.INSTANCE, true))));
-        recovered(log).addTable("values_table", table);
+        Database database = recovered(log);
+        database.addTable("values_table", table);
 
-        assertEquals(table, recovered(log).table("values_table"));
+        assertEquals(table, reopen(database, log).table("values_table"));
     }
 
     /** A table loaded by IMPORT survives without its CSV. */
@@ -178,10 +184,11 @@ class RecoveryTest {
         Path log = dir.resolve("db.log");
         Path csv = dir.resolve("people.csv");
         Files.writeString(csv, "name,age\nAda,30\n");
-        new CsvTables().importTable(recovered(log), "people", csv, false);
+        Database database = recovered(log);
+        new CsvTables().importTable(database, "people", csv, false);
         Files.delete(csv);
 
-        assertEquals(List.of(row("Ada", 30L)), rows(recovered(log)));
+        assertEquals(List.of(row("Ada", 30L)), rows(reopen(database, log)));
     }
 
     /** A commit torn by a crash is dropped, and later commits written over it are recovered. */
@@ -194,20 +201,21 @@ class RecoveryTest {
         byte[] bytes = Files.readAllBytes(log);
         Files.write(log, Arrays.copyOf(bytes, bytes.length - 3));
 
-        Database after = recovered(log);
+        Database after = reopen(database, log);
         assertEquals(List.of(row("Ada", 30L)), rows(after));
         assertTrue(after.log().isEmpty());
 
         run(after, "INSERT INTO people VALUES ('Cy', 40)");
-        assertEquals(List.of(row("Ada", 30L), row("Cy", 40L)), rows(recovered(log)));
+        assertEquals(List.of(row("Ada", 30L), row("Cy", 40L)), rows(reopen(after, log)));
     }
 
     /** Damage in the middle of the log is an error, because recovering past it would lose committed work. */
     @Test void damageBeforeTheLastEntryIsAnError(@TempDir Path dir) throws IOException {
         Path log = dir.resolve("db.log");
-        people(log);
+        Database database = people(log);
         byte[] bytes = Files.readAllBytes(log);
         bytes[8 + 12 + 4] ^= 1;
+        database.abandon();
         Files.write(log, bytes);
 
         assertThrows(IOException.class, () -> recovered(log));
@@ -249,7 +257,7 @@ class RecoveryTest {
         assertEquals(List.of(row("Ada", 30L)), rows(database));
     }
 
-    /** A database without {@link Database#recover} writes no log and keeps its in-memory behavior. */
+    /** A database that was not opened from a recovery log writes no log and keeps its in-memory behavior. */
     @Test void databaseWithoutRecoveryStaysInMemory(@TempDir Path dir) throws IOException {
         Database database = new Database();
         run(database, "CREATE TABLE people (name TEXT)");
@@ -273,7 +281,7 @@ class RecoveryTest {
         run(database, "CREATE INDEX by_pet ON pets (name)");
         run(database, "COMMIT");
 
-        Database after = recovered(log);
+        Database after = reopen(database, log);
 
         assertEquals(List.of(row("Rex")), run(after, "SELECT * FROM pets").rows());
         assertTrue(after.index("pets", "name").isPresent());
@@ -286,8 +294,9 @@ class RecoveryTest {
         run(database, "BEGIN");
         run(database, "COMMIT");
 
-        assertEquals(database.log(), recovered(log).log());
-        assertEquals(1, database.log().size());
+        List<CommitRecord> records = database.log();
+        assertEquals(records, reopen(database, log).log());
+        assertEquals(1, records.size());
     }
 
     /** Reading the recovered tree finds rows written after its index was created, not just the rows it started with. */
@@ -297,9 +306,12 @@ class RecoveryTest {
         run(database, "CREATE INDEX by_name ON people (name)");
         run(database, "INSERT INTO people VALUES ('Lin', 20)");
 
-        ColumnIndex tree = recovered(log).index("people", "name").orElseThrow();
-
-        assertEquals(List.of(new RowAddress(RowAddress.NO_PAGE, 1)), tree.range("Lin", true, "Lin", true));
+        try (Database after = reopen(database, log)) {
+            ColumnIndex tree = after.index("people", "name").orElseThrow();
+            List<RowAddress> found = tree.range("Lin", true, "Lin", true);
+            assertEquals(1, found.size());
+            assertEquals("Lin", after.row("people", found.get(0)).valueAt(0));
+        }
     }
 
     /** An index written with other letter cases than its table and its name is still found after recovery. */
@@ -308,7 +320,7 @@ class RecoveryTest {
         Database database = people(log);
         run(database, "CREATE INDEX By_Name ON PEOPLE (name)");
 
-        Database after = recovered(log);
+        Database after = reopen(database, log);
 
         assertTrue(after.index("people", "name").isPresent());
         run(after, "DROP INDEX BY_NAME");
@@ -347,7 +359,7 @@ class RecoveryTest {
 
         run(database, "COMMIT");
 
-        Database after = recovered(log);
+        Database after = reopen(database, log);
         assertEquals(List.of(row("Ada", 30L), row("Lin", 20L)), rows(after));
         assertEquals(1, after.log().size());
     }
@@ -363,21 +375,24 @@ class RecoveryTest {
         byte[] whole = Files.readAllBytes(log);
         byte[] badChecksum = whole.clone();
         badChecksum[badChecksum.length - 1] ^= 1;
+        database.abandon();
 
         for (byte[] torn : List.of(Arrays.copyOf(whole, committedBytes + 5), badChecksum)) {
             Files.write(log, torn);
-            Database after = recovered(log);
-            assertEquals(List.of(row("Ada", 30L)), rows(after));
-            assertTrue(after.log().isEmpty());
+            try (Database after = recovered(log)) {
+                assertEquals(List.of(row("Ada", 30L)), rows(after));
+                assertTrue(after.log().isEmpty());
+            }
         }
     }
 
     /** An impossible entry size is reported as a damaged log and leaves the file unchanged. */
     @Test void negativeEntrySizeIsAnError(@TempDir Path dir) throws IOException {
         Path log = dir.resolve("db.log");
-        people(log);
+        Database database = people(log);
         byte[] bytes = Files.readAllBytes(log);
         Arrays.fill(bytes, 8, 12, (byte) 0xFF);
+        database.abandon();
         Files.write(log, bytes);
 
         assertThrows(IOException.class, () -> recovered(log));
@@ -389,8 +404,9 @@ class RecoveryTest {
         Path log = dir.resolve("db.log");
         Files.createFile(log);
 
-        assertEquals(List.of(row("Ada", 30L)), rows(people(log)));
-        assertEquals(List.of(row("Ada", 30L)), rows(recovered(log)));
+        Database database = people(log);
+        assertEquals(List.of(row("Ada", 30L)), rows(database));
+        assertEquals(List.of(row("Ada", 30L)), rows(reopen(database, log)));
     }
 
     /** A path that cannot hold a log fails at startup, not at the first COMMIT. */
@@ -398,16 +414,16 @@ class RecoveryTest {
         assertThrows(IOException.class, () -> recovered(dir.resolve("missing").resolve("db.log")));
     }
 
-    /** A value the log cannot store fails the change, instead of being recovered as something else. */
+    /** A value the pages cannot store fails the change, and a restart does not show the table. */
     @Test void unknownValueTypeIsRejectedAndNotInstalled(@TempDir Path dir) throws IOException {
         Path log = dir.resolve("db.log");
         Database database = recovered(log);
-        Table table = new Table(List.of(new Column("a", ColumnType.INTEGER)), List.of(new Row(List.of(7))));
+        Table table = new Table(List.of(new Column("a", ColumnType.INTEGER)), List.of(new Row(List.of('x'))));
 
         assertThrows(IllegalArgumentException.class, () -> database.addTable("numbers", table));
 
         assertFalse(database.hasTable("numbers"));
-        assertFalse(recovered(log).hasTable("numbers"));
+        assertFalse(reopen(database, log).hasTable("numbers"));
     }
 
     /** A statement that fails while rebuilding an index writes nothing to the log. */
@@ -435,14 +451,17 @@ class RecoveryTest {
         Files.writeString(csv, "name,age\nNew,1\n");
         runTerminal("exit\n", args);
 
-        assertEquals(List.of(row("Ada", 30L), row("Lin", 20L)), recovered(log).table("data").rows());
+        try (Database database = recovered(log)) {
+            assertEquals(List.of(row("Ada", 30L), row("Lin", 20L)), database.table("data").rows());
+        }
     }
 
     /** A damaged log is printed as Error and the terminal returns, leaving the file unchanged. */
     @Test void damagedLogPrintsErrorAndReturns(@TempDir Path dir) throws IOException {
         Path log = dir.resolve("db.log");
-        people(log);
+        Database database = people(log);
         byte[] bytes = Files.readAllBytes(log);
+        database.abandon();
         Arrays.fill(bytes, 8, 12, (byte) 0xFF);
         Files.write(log, bytes);
 
@@ -461,14 +480,16 @@ class RecoveryTest {
         assertArrayEquals(bytes, Files.readAllBytes(log));
     }
 
-    /** The window refuses a recovery log and a missing path is a usage error, both before any log is created. */
-    @Test void terminalFlagRejectsWindowAndMissingPath(@TempDir Path dir) {
+    /** The window takes a recovery log. A missing path is a usage error, before any log is created. */
+    @Test void windowAcceptsRecoveryLogAndMissingPathIsRejected(@TempDir Path dir) {
         Path log = dir.resolve("db.log");
+        Main.Launch launch = Main.launch(new String[] {"--gui", "--recovery-log", log.toString()});
 
-        assertThrows(IllegalArgumentException.class, () -> Main.main(new String[] {"--gui", "--recovery-log", log.toString()}));
+        assertTrue(launch.gui());
+        assertEquals(log, launch.recoveryLog());
         assertThrows(IllegalArgumentException.class, () -> Main.main(new String[] {"--recovery-log"}));
-
         assertFalse(Files.exists(log));
+        assertFalse(Files.exists(Database.pageFile(log)));
     }
 
     /** A partial final frame header is ignored, and the next durable change replaces that tail. */
@@ -483,7 +504,7 @@ class RecoveryTest {
         byte[] bytes = Files.readAllBytes(log);
         Files.write(log, Arrays.copyOf(bytes, goodLength + 5));
 
-        Database after = recovered(log);
+        Database after = reopen(database, log);
         assertEquals(List.of(row("Ada", 30L)), rows(after));
 
         after.addTable("pets", new Table(
@@ -491,7 +512,7 @@ class RecoveryTest {
                 List.of(row("Rex"))
         ));
 
-        Database reopened = recovered(log);
+        Database reopened = reopen(after, log);
 
         assertEquals(List.of(row("Ada", 30L)), rows(reopened));
         assertEquals(List.of(row("Rex")), reopened.table("pets").rows());
