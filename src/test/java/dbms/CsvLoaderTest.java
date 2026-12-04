@@ -5,6 +5,7 @@ import dbms.data.NullValue;
 import dbms.data.Table;
 import dbms.data.Column;
 import dbms.data.ColumnType;
+import dbms.data.Database;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -56,5 +57,20 @@ class CsvLoaderTest {
         Table table = new CsvLoader().load(file);
         assertEquals(NullValue.INSTANCE, table.rows().get(0).valueAt(1));
         assertEquals(ColumnType.TEXT, table.schema().get(0).type());
+    }
+
+    @Test void inferredTypesCanBeStoredOnPages(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("mixed.csv");
+        Files.writeString(file, "a,b,c\n1,2.5,\nx,y,7\n3,,8.5\n");
+        Table table = new CsvLoader().load(file);
+
+        assertEquals("1", table.rows().get(0).valueAt(0));
+        assertEquals("2.5", table.rows().get(0).valueAt(1));
+        assertEquals(7.0, table.rows().get(1).valueAt(2));
+
+        try (var db = Database.temporary(1)) {
+            db.addTable("data", table);
+            assertEquals(table, db.table("data"));
+        }
     }
 }

@@ -26,6 +26,19 @@ public final class CsvLoader {
             }
             List<Column> columns = new ArrayList<>();
                 for (int i = 0; i < names.size(); i++) columns.add(new Column(names.get(i), inferType(rows, i)));
+            for (int r = 0; r < rows.size(); r++) {
+                List<Object> values = new ArrayList<>(rows.get(r).values());
+                for (int c = 0; c < columns.size(); c++) {
+                    Object value = values.get(c);
+                    if (NullValue.isNull(value)) continue;
+                    if (columns.get(c).type() == ColumnType.TEXT && value instanceof Number) {
+                        values.set(c, value.toString());
+                    } else if (columns.get(c).type() == ColumnType.DOUBLE && value instanceof Long number) {
+                        values.set(c, number.doubleValue());
+                    }
+                }
+                rows.set(r, new Row(values));
+            }
             return new Table(columns, rows);
         }
     }

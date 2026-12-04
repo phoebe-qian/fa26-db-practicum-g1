@@ -67,7 +67,9 @@ class SlottedPageTest {
         }
         assertEquals(rows.size(), slots.size());
         for (int i = 0; i < rows.size(); i++) {
-            List<Field> fields = decode(slots.get(i), pages, 1);
+            assertEquals(1 + Long.BYTES, slots.get(i).length);
+            assertEquals(0, slots.get(i)[0]);
+            List<Field> fields = decode(slots.get(i), pages, table.schema());
             assertEquals(1, fields.size());
             assertFalse(fields.get(0).pointer());
             assertEquals(List.of((long) i), values(fields));
@@ -104,7 +106,7 @@ class SlottedPageTest {
                         new Column("d", ColumnType.DOUBLE)),
                 List.of(new Row(List.of(text, 42L, 3.5)),
                         new Row(List.of("", NullValue.INSTANCE, Double.NaN)),
-                        new Row(List.of("short", 7, -0.0))));
+                        new Row(List.of("short", 7L, -0.0))));
         Path file = directory.resolve("wide.db");
         try (var db = new Database(new FilePageStore(file), 1)) {
             db.addTable("data", expected);
@@ -113,7 +115,13 @@ class SlottedPageTest {
         List<byte[]> pages = allPages(file);
         List<byte[]> slots = heapSlots(pages);
         assertEquals(3, slots.size());
-        List<Field> wide = decode(slots.get(0), pages, 3);
+        assertEquals(1 + Integer.BYTES + Long.BYTES + Integer.BYTES
+                + Long.BYTES + Double.BYTES, slots.get(0).length);
+        assertEquals(-1, ByteBuffer.wrap(slots.get(0)).getInt(1));
+
+        assertEquals(2, slots.get(1)[0]);
+        assertEquals(1 + Integer.BYTES + Double.BYTES, slots.get(1).length);
+        List<Field> wide = decode(slots.get(0), pages, expected.schema());
         assertTrue(wide.get(0).pointer());
         assertFalse(wide.get(1).pointer());
         assertFalse(wide.get(2).pointer());
@@ -121,13 +129,13 @@ class SlottedPageTest {
         assertEquals(42L, wide.get(1).value());
         assertEquals(3.5, (Double) wide.get(2).value(), 0.0);
         assertTrue(slots.get(0).length < text.getBytes(StandardCharsets.UTF_8).length);
-        List<Field> blank = decode(slots.get(1), pages, 3);
+        List<Field> blank = decode(slots.get(1), pages, expected.schema());
         assertEquals("", blank.get(0).value());
         assertEquals(NullValue.INSTANCE, blank.get(1).value());
         assertEquals(Double.doubleToRawLongBits(Double.NaN),
                 Double.doubleToRawLongBits((Double) blank.get(2).value()));
-        List<Field> shortRow = decode(slots.get(2), pages, 3);
-        assertEquals(List.of("short", 7), List.of(shortRow.get(0).value(), shortRow.get(1).value()));
+        List<Field> shortRow = decode(slots.get(2), pages, expected.schema());
+        assertEquals(List.of("short", 7L), List.of(shortRow.get(0).value(), shortRow.get(1).value()));
         assertEquals(Double.doubleToRawLongBits(-0.0),
                 Double.doubleToRawLongBits((Double) shortRow.get(2).value()));
     }
@@ -149,7 +157,7 @@ class SlottedPageTest {
         assertEquals(table, written.storageRead);
         List<byte[]> slots = heapSlots(written.pages);
         assertEquals(1, slots.size());
-        List<Field> fields = decode(slots.get(0), written.pages, 3);
+        List<Field> fields = decode(slots.get(0), written.pages, table.schema());
         assertTrue(fields.get(0).pointer());
         assertFalse(fields.get(1).pointer());
         assertFalse(fields.get(2).pointer());
@@ -161,11 +169,11 @@ class SlottedPageTest {
                 List.of(new Row(List.of(1L)), new Row(List.of(2L))));
         List<Column> wide = new ArrayList<>();
         List<Object> numbers = new ArrayList<>();
-        for (int i = 0; i < 453; i++) {
+        for (int i = 0; i < 512; i++) {
             wide.add(new Column("c" + i, ColumnType.INTEGER));
             numbers.add((long) i);
         }
-        assertTrue(453 * (1 + Long.BYTES) > MAX_ROW);
+        assertTrue((wide.size() + 7) / 8 + wide.size() * Long.BYTES > MAX_ROW);
         Table unfit = new Table(wide, List.of(new Row(numbers)));
         Path file = directory.resolve("numbers.db");
         try (var storage = new TablePages(new FilePageStore(file), 2)) {
@@ -214,6 +222,71 @@ class SlottedPageTest {
             assertTrue(reference.pages().isEmpty());
             assertEquals(empty, storage.read(reference));
             assertEquals(0, Files.size(file));
+        }
+    }
+
+    @Test void nullBitmapUsesMinimumBytesAndIntegersUseEightBytes() throws IOException {
+        List<Column> schema = new ArrayList<>();
+        schema.add(new Column("id", ColumnType.INTEGER));
+        schema.add(new Column("name", ColumnType.TEXT));
+        schema.add(new Column("score", ColumnType.DOUBLE));
+        for (int i = 3; i < 9; i++) {
+            schema.add(new Column("c" + i, ColumnType.INTEGER));
+        }
+
+        List<Object> values = new ArrayList<>(List.of(7, NullValue.INSTANCE, 3.5));
+        while (values.size() < schema.size()) values.add(NullValue.INSTANCE);
+
+        Table table = new Table(schema, List.of(new Row(values)));
+        ReferenceWritten written = write(directory.resolve("bitmap.db"), table);
+        List<byte[]> slots = heapSlots(written.pages);
+
+        assertEquals(1, slots.size());
+        byte[] expected = ByteBuffer.allocate(2 + Long.BYTES + Double.BYTES)
+                .put((byte) 0xfa)
+                .put((byte) 0x01)
+                .putLong(7L)
+                .putDouble(3.5)
+                .array();
+
+        assertArrayEquals(expected, slots.get(0));
+
+        values.set(0, 7L);
+        assertEquals(List.of(new Row(values)), written.storageRead.rows());
+    }
+
+    @Test void mismatchedColumnTypesLeavePreviousVersionIntact() throws IOException {
+        List<Column> schema = List.of(
+                new Column("id", ColumnType.INTEGER),
+                new Column("score", ColumnType.DOUBLE),
+                new Column("name", ColumnType.TEXT));
+        Row valid = new Row(List.of(1L, 2.5, "Ada"));
+        Table original = new Table(schema, List.of(valid));
+
+        List<Row> invalid = List.of(
+                new Row(List.of(1.5, 2.5, "Ada")),
+                new Row(List.of(1L, "wrong", "Ada")),
+                new Row(List.of(1L, 2.5, true)));
+
+        Path file = directory.resolve("invalid.db");
+        try (var storage = new TablePages(new FilePageStore(file), 1)) {
+            var kept = storage.write(original);
+            long size = Files.size(file);
+            for (Row row : invalid) {
+                Table replacement = new Table(schema, List.of(valid, row));
+                assertThrows(IllegalArgumentException.class, () -> storage.write(replacement));
+                assertEquals(size, Files.size(file));
+                assertEquals(original, storage.read(kept));
+            }
+        }
+
+        try (var db = Database.temporary(1)) {
+            db.addTable("people", original);
+            for (Row row : invalid) {
+                Table replacement = new Table(schema, List.of(valid, row));
+                assertThrows(IllegalArgumentException.class, () -> db.replaceTable("people", replacement));
+                assertEquals(original, db.table("people"));
+            }
         }
     }
 
@@ -313,33 +386,38 @@ class SlottedPageTest {
         return slots;
     }
 
-    private static List<Field> decode(byte[] slot, List<byte[]> pages, int columns) throws IOException {
+    private static List<Field> decode(byte[] slot, List<byte[]> pages, List<Column> schema) throws IOException {
         try (var input = new DataInputStream(new ByteArrayInputStream(slot))) {
+            byte[] bitmap = new byte[(schema.size() + 7) / 8];
+            input.readFully(bitmap);
             List<Field> fields = new ArrayList<>();
-            for (int i = 0; i < columns; i++) fields.add(readField(input, pages));
+            for (int i = 0; i < schema.size(); i++) {
+                if ((bitmap[i / 8] & (1 << (i % 8))) != 0) {
+                    fields.add(new Field(NullValue.INSTANCE, false));
+                } else {
+                    fields.add(readField(input, pages, schema.get(i).type()));
+                }
+            }
             assertEquals(0, input.available(), "slot is more than one row");
             return fields;
         }
     }
 
-    private static Field readField(DataInputStream input, List<byte[]> pages) throws IOException {
-        return switch (input.readUnsignedByte()) {
-            case 0 -> new Field(NullValue.INSTANCE, false);
-            case 1 -> new Field(input.readLong(), false);
-            case 2 -> new Field(input.readDouble(), false);
-            case 3 -> {
+    private static Field readField(DataInputStream input, List<byte[]> pages, ColumnType type) throws IOException {
+        return switch (type) {
+            case INTEGER -> new Field(input.readLong(), false);
+            case DOUBLE -> new Field(input.readDouble(), false);
+            case TEXT -> {
                 int length = input.readInt();
+                if (length == -1) {
+                    long first = input.readLong();
+                    int total = input.readInt();
+                    assertTrue(total >= 0);
+                    yield new Field(new String(overflow(pages, first, total), StandardCharsets.UTF_8), true);
+                }
                 assertTrue(length >= 0 && length <= input.available());
                 yield new Field(new String(input.readNBytes(length), StandardCharsets.UTF_8), false);
             }
-            case 4 -> new Field(input.readInt(), false);
-            case 9 -> {
-                long first = input.readLong();
-                int length = input.readInt();
-                assertTrue(length >= 0);
-                yield new Field(new String(overflow(pages, first, length), StandardCharsets.UTF_8), true);
-            }
-            default -> throw new AssertionError("unexpected value tag");
         };
     }
 
@@ -370,7 +448,7 @@ class SlottedPageTest {
         byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
         var bytes = new ByteArrayOutputStream();
         try (var output = new DataOutputStream(bytes)) {
-            output.writeByte(3);
+            output.writeByte(0);
             output.writeInt(utf8.length);
             output.write(utf8);
         }

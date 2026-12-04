@@ -172,7 +172,7 @@ class RecoveryTest {
         Table table = new Table(
                 List.of(new Column("a", ColumnType.INTEGER), new Column("b", ColumnType.DOUBLE),
                         new Column("c", ColumnType.TEXT), new Column("d", ColumnType.TEXT), new Column("e", ColumnType.TEXT)),
-                List.of(new Row(List.of(7L, 1.5, "é".repeat(40_000), NullValue.INSTANCE, true))));
+                List.of(new Row(List.of(7L, 1.5, "é".repeat(40_000), NullValue.INSTANCE, "true"))));
         Database database = recovered(log);
         database.addTable("values_table", table);
 
