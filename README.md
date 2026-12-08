@@ -2,11 +2,31 @@
 
 CS 4321 Group 1 database practicum.
 
-## Test and run
+## Quickstart
 
+Install Java 17 (JDK) and Maven, then open a terminal in the repository root (the directory containing pom.xml).
+
+Launch the GUI with the bundled five-person dataset:
+
+```sh
+mvn -q compile exec:java '-Dexec.args=--gui --csv data/sample-5-ppl.csv'
 ```
+
+The CSV loads as a table named data. Paste this query into the SQL box and click **Run next**:
+
+```sql
+SELECT name, age FROM data ORDER BY name;
+```
+
+The result shows five people, sorted by name.
+
+Run the test suite from the same directory:
+
+```sh
 mvn test
 ```
+
+## Other ways to run
 
 Terminal:
 
